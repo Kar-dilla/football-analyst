@@ -4,16 +4,53 @@ import { useState } from 'react';
 import type { Pick } from '@/lib/types';
 import { useApp } from '@/components/AppProvider';
 import { betLabel } from '@/lib/label';
-import { EmptyState, Segmented } from '@/components/ui';
+import { pnlOfPick, stakeOf } from '@/lib/stats';
+import { EmptyState, Field, Segmented } from '@/components/ui';
 
 type Filter = 'all' | 'won' | 'lost' | 'void';
 const FILTERS = ['all', 'won', 'lost', 'void'] as const;
 const PAGE = 20;
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const signed = (x: number) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(2)}u`;
 const stamp = (p: Pick) => p.settledAt ?? p.analysis.createdAt;
 const BADGE = { won: 'badge ok', lost: 'badge bad', void: 'badge' } as const;
 const ROW = { width: '100%', minHeight: 52, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 4px', color: 'var(--text)', font: 'inherit', textAlign: 'left', cursor: 'pointer' } as const;
+
+function HistoryEditor({ pick, onSave, onReopen, onDelete }: {
+  pick: Pick;
+  onSave: (patch: Partial<Pick>) => void;
+  onReopen: () => void;
+  onDelete: () => void;
+}) {
+  const [odds, setOdds] = useState(pick.odds !== undefined ? String(pick.odds) : '');
+  const [stake, setStake] = useState(pick.stake !== undefined ? String(pick.stake) : String(stakeOf(pick)));
+  const save = () => {
+    const o = parseFloat(odds);
+    const s = parseFloat(stake);
+    const patch: Partial<Pick> = {};
+    if (Number.isFinite(o) && o >= 1.01) patch.odds = Math.round(o * 100) / 100;
+    if (Number.isFinite(s) && s > 0) patch.stake = Math.round(s * 100) / 100;
+    if (Object.keys(patch).length > 0) onSave(patch);
+  };
+  return (
+    <div className="stack" style={{ padding: '8px 4px 12px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
+        <Field label="Odds taken">
+          <input className="input" type="number" inputMode="decimal" step="0.01" min="1.01" placeholder="e.g. 1.85" value={odds} onChange={(e) => setOdds(e.target.value)} />
+        </Field>
+        <Field label="Stake (units)">
+          <input className="input" type="number" inputMode="decimal" step="0.1" min="0.01" placeholder="1.0" value={stake} onChange={(e) => setStake(e.target.value)} />
+        </Field>
+      </div>
+      <div className="row">
+        <button type="button" className="btn secondary sm" onClick={save}>Save odds/stake</button>
+        <button type="button" className="btn ghost sm" onClick={onReopen}>Reopen</button>
+        <button type="button" className="btn ghost sm" onClick={onDelete}>Delete</button>
+      </div>
+    </div>
+  );
+}
 
 export default function History({ picks }: { picks: Pick[]; onChange?: () => void }) {
   const { notify, patchPickRecord, deletePickRecord } = useApp();
@@ -26,7 +63,12 @@ export default function History({ picks }: { picks: Pick[]; onChange?: () => voi
     .sort((a, b) => stamp(b).localeCompare(stamp(a)));
   const count = (f: Filter) => (f === 'all' ? settled.length : settled.filter((p) => p.result === f).length);
   const q = query.trim().toLowerCase();
-  const rows = settled.filter((p) => (filter === 'all' || p.result === filter) && (!q || p.analysis.query.raw.toLowerCase().includes(q)));
+  const rows = settled.filter((p) => {
+    if (filter !== 'all' && p.result !== filter) return false;
+    if (!q) return true;
+    const hay = `${p.analysis.query.home} ${p.analysis.query.away} ${betLabel(p.analysis.query)} ${p.analysis.query.raw}`.toLowerCase();
+    return hay.includes(q);
+  });
   const reopen = (p: Pick) => {
     patchPickRecord(p.id, { result: undefined, settledAt: undefined });
     setOpenId('');
@@ -52,6 +94,7 @@ export default function History({ picks }: { picks: Pick[]; onChange?: () => voi
       <div>
         {rows.slice(0, shown).map((p) => {
           const a = p.analysis;
+          const pnl = pnlOfPick(p);
           return (
             <div key={p.id}>
               <button type="button" className="card flat" style={ROW} aria-expanded={openId === p.id} onClick={() => setOpenId(openId === p.id ? '' : p.id)}>
@@ -66,13 +109,20 @@ export default function History({ picks }: { picks: Pick[]; onChange?: () => voi
                     <span className="num">{pct(a.probability)}</span>
                     {p.odds !== undefined && <span className="num">@ {p.odds.toFixed(2)}</span>}
                   </span>
+                  {pnl !== null && (
+                    <span className="num label" style={{ fontWeight: 700, color: pnl > 0 ? 'var(--ok)' : pnl < 0 ? 'var(--bad)' : undefined }}>
+                      {signed(pnl)}
+                    </span>
+                  )}
                 </span>
               </button>
               {openId === p.id && (
-                <div className="row" style={{ padding: '8px 4px 12px' }}>
-                  <button type="button" className="btn secondary sm" onClick={() => reopen(p)}>Reopen</button>
-                  <button type="button" className="btn ghost sm" onClick={() => del(p)}>Delete</button>
-                </div>
+                <HistoryEditor
+                  pick={p}
+                  onSave={(patch) => { patchPickRecord(p.id, patch); notify('Updated odds/stake'); }}
+                  onReopen={() => reopen(p)}
+                  onDelete={() => del(p)}
+                />
               )}
             </div>
           );

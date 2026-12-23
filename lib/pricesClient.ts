@@ -1,5 +1,5 @@
 import { apiFetch } from '@/lib/apiFetch';
-export interface Price { odd: number; book: string }
+export interface Price { odd: number; book: string; median?: number; books?: number }
 export interface PriceReq { home: string; away: string; kickoff?: string; market?: string; side?: string; line?: number }
 
 export const priceKey = (l: PriceReq) => [l.home, l.away, l.market, l.side, l.line].join('|').toLowerCase();

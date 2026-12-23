@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import firebaseConfig from '@/firebase-applet-config.json';
-import { consumeQuota, getUserUsage, PLAN_LIMITS } from '@/lib/rateLimit';
+import { checkIpRateLimit, consumeQuota, getUserUsage, PLAN_LIMITS } from '@/lib/rateLimit';
 import type { PlanTier, QuotaBucket } from '@/lib/rateLimit';
 
 const CERTS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
@@ -199,6 +199,20 @@ export async function requireAuth(
     }
   }
   return { ok: true, user };
+}
+
+/**
+ * Allows direct access to prediction tools while paywalls are disabled,
+ * protected by per-IP burst rate limiting to keep upstream APIs healthy.
+ */
+export async function allowOpenAccess(
+  req: Request,
+  routeKey: string,
+  maxPerMin = 40
+): Promise<{ ok: true } | { ok: false; response: Response }> {
+  const limited = checkIpRateLimit(req, routeKey, maxPerMin);
+  if (!limited.ok) return limited;
+  return { ok: true };
 }
 
 export function buildAccountPayload(user: VerifiedUser) {

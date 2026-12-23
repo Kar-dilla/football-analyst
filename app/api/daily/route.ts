@@ -6,7 +6,7 @@ import { getCompetition } from '@/lib/registry';
 import { DEFAULT_DRAW_MAX, DEFAULT_DRAW_MIN, HARD_MAX_P, HARD_MIN_P, normalizeFilters, windowOffsets } from '@/lib/dailySlips';
 import type { DailyLeg } from '@/lib/dailySlips';
 import { recordLegs } from '@/lib/recordLegs';
-import { requireAuth } from '@/lib/serverAuth';
+import { allowOpenAccess } from '@/lib/serverAuth';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -28,7 +28,7 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 export async function POST(req: Request) {
-  const auth = await requireAuth(req, { bucket: 'dailyScan' });
+  const auth = await allowOpenAccess(req, 'daily', 40);
   if (!auth.ok) return auth.response;
   let body: { competitionId?: unknown; tz?: unknown; filters?: unknown; dayOffset?: unknown; from?: unknown; to?: unknown } = {};
   try {

@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut as fbSignOut } from 'firebase/auth';
+import { getRedirectResult, onAuthStateChanged, signInWithPopup, signInWithRedirect, signOut as fbSignOut } from 'firebase/auth';
 import type { User } from 'firebase/auth';
 import { auth, googleProvider } from '@/lib/firebase';
 import { ensureUserProfile, updateUserBankroll } from '@/lib/cloudStore';
@@ -88,15 +88,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => unsub();
   }, [refreshAccount]);
 
+  useEffect(() => {
+    void getRedirectResult(auth).catch(() => {
+      setAuthError('Google sign-in could not complete in this browser. All app features work without signing in.');
+    });
+  }, []);
+
   const signInWithGoogle = useCallback(async () => {
     setSigningIn(true);
     setAuthError('');
     try {
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+      const isMobile = /Android|iPhone|iPad|iPod|Mobile|MiuiBrowser|WebView/i.test(ua);
+      if (isMobile) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
       await signInWithPopup(auth, googleProvider);
     } catch (e) {
       const code = (e as { code?: string })?.code ?? '';
-      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-        setAuthError('Sign-in failed. Please allow popups and try again.');
+      if (code === 'auth/popup-blocked') {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch {
+          setAuthError('Pop-up blocked in this browser. You can keep using the app without signing in.');
+        }
+      } else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        setAuthError('Sign-in failed in this browser. You can keep using the app without signing in.');
       }
     } finally {
       setSigningIn(false);

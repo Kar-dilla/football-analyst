@@ -1,5 +1,5 @@
 import { analyze } from '@/lib/orchestrate';
-import { requireAuth } from '@/lib/serverAuth';
+import { allowOpenAccess } from '@/lib/serverAuth';
 import type { GapFacts, MarketKind, ParsedQuery } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -33,7 +33,7 @@ const list = (v: unknown): string[] | null => {
 // Returns a trimmed string (<= 200 chars, '' if absent), or null if invalid.
 const text = (v: unknown): string | null =>
   v === undefined || v === null ? '' : typeof v === 'string' && v.length <= 200 ? v.trim() : null;
-const MARKETS = ['goals_ou', 'btts', '1x2', 'double_chance', 'fh_goals_ou', 'sh_goals_ou', 'corners_ou', 'cards_ou', 'window_goals', 'fh_subs'];
+const MARKETS = ['goals_ou', 'btts', '1x2', 'double_chance', 'fh_goals_ou', 'sh_goals_ou', 'corners_ou', 'cards_ou', 'window_goals', 'fh_subs', 'handicap', 'fh_double_chance', 'sh_double_chance'];
 const SIDES = ['over', 'under', 'yes', 'no', '1', 'X', '2', '1X', 'X2', '12'];
 // Returns a cleaned ParsedQuery, or null if invalid.
 const presetOf = (v: unknown): ParsedQuery | null => {
@@ -48,7 +48,7 @@ const presetOf = (v: unknown): ParsedQuery | null => {
 };
 
 export async function POST(req: Request): Promise<Response> {
-  const auth = await requireAuth(req, { bucket: 'analysis' });
+  const auth = await allowOpenAccess(req, 'analyze', 30);
   if (!auth.ok) return auth.response;
   const b = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!b || typeof b !== 'object' || Array.isArray(b)) return bad();

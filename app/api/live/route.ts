@@ -1,5 +1,5 @@
 import { livePicks } from '@/lib/live';
-import { requireAuth } from '@/lib/serverAuth';
+import { allowOpenAccess } from '@/lib/serverAuth';
 import type { LiveState } from '@/lib/live';
 import type { AllowedRange } from '@/lib/best';
 import type { TeamLive } from '@/lib/livefeed';
@@ -40,7 +40,7 @@ const teamLive = (v: unknown): TeamLive | null => {
 };
 
 export async function POST(req: Request): Promise<Response> {
-  const auth = await requireAuth(req, { bucket: 'live' });
+  const auth = await allowOpenAccess(req, 'live', 30);
   if (!auth.ok) return auth.response;
   const b = await req.json().catch(() => null);
   if (!isObj(b)) return bad();

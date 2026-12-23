@@ -8,7 +8,6 @@ import { buildLivePick, parseLiveLabel } from '@/lib/liveLabel';
 import { apiFetch } from '@/lib/apiFetch';
 import { useAuth } from '@/components/AuthProvider';
 import { useApp } from '@/components/AppProvider';
-import AuthGateBanner from '@/components/AuthGateBanner';
 import LeaguePicker from '@/components/LeaguePicker';
 import LiveStats from '@/components/LiveStats';
 import OddsCheck from '@/components/OddsCheck';
@@ -205,7 +204,6 @@ export default function LivePage() {
     <main>
       <PageHeader eyebrow="Live" title="Live picks" subtitle="Reprices the bets for the rest of the match." />
       <div className="stack">
-        <AuthGateBanner />
         <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); run(); }}>
           <div className="card stack">
             <Field label="League">

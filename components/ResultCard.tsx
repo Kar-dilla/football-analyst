@@ -1,7 +1,11 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import type { Analysis, GapFacts, H2HMeeting, MatchesPanel, Streak } from '@/lib/types';
 import GapFill from '@/components/GapFill';
+import OddsCheck from '@/components/OddsCheck';
+import { fetchPrices, priceKey } from '@/lib/pricesClient';
+import type { Price } from '@/lib/pricesClient';
 import { Accordion, Dot, Gauge, Notice, PageHeader, Stat } from '@/components/ui';
 import { getCompetition } from '@/lib/registry';
 import { betLabel } from '@/lib/label';
@@ -122,6 +126,19 @@ export default function ResultCard({ analysis: a, threshold, onRerun }: { analys
   const diff = a.probability - a.base.probability;
   const changed = Math.abs(diff) >= 0.01 - 1e-9;
   const pts = Math.round(diff * 100);
+  const fairOdds = a.probability > 0 ? 1 / a.probability : 0;
+  const [livePrice, setLivePrice] = useState<Price | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLivePrice(null);
+    const req = { home: a.query.home, away: a.query.away, market: a.query.market, side: a.query.side, line: a.query.line };
+    void fetchPrices([req]).then((map) => {
+      if (!active) return;
+      setLivePrice(map[priceKey(req)] ?? null);
+    });
+    return () => { active = false; };
+  }, [a.query.home, a.query.away, a.query.market, a.query.side, a.query.line]);
 
   return (
     <div>
@@ -131,12 +148,14 @@ export default function ResultCard({ analysis: a, threshold, onRerun }: { analys
           <Gauge value={a.probability} low={a.probLow} high={a.probHigh} threshold={threshold} confidence={a.confidence} basis={`${a.base.sampleSize} games of stats`} />
           <div className="row">
             <span className={above ? 'badge ok' : 'badge warn'}>{above ? 'Above' : 'Below'} your threshold ({pct(threshold)})</span>
+            {fairOdds > 0 && <span className="chip">Fair odds {fairOdds.toFixed(2)}</span>}
             {a.safestLine != null && <span className="chip">Safest line: {a.safestLine}</span>}
           </div>
           <div style={GRID2}>
             <Stat label="Stats only" value={pct(a.base.probability)} />
             <Stat label="After news" value={pct(a.probability)} tone={changed ? 'accent' : undefined} sub={changed ? `${pts >= 0 ? '+' : '−'}${Math.abs(pts)} pts` : 'no adjustment'} />
           </div>
+          <OddsCheck fairOdds={fairOdds} probability={a.probability} live={livePrice} />
         </div>
 
         {a.gaps.length > 0 && <Notice tone="warn">Some data was missing ({a.gaps.length}). See Gaps below.</Notice>}

@@ -1,14 +1,14 @@
 import { NextResponse } from 'next/server';
 import { bestPrice, findFixtureId, getBookmakers } from '@/lib/oddsLookup';
 import { priceKey } from '@/lib/pricesClient';
-import { requireAuth } from '@/lib/serverAuth';
+import { allowOpenAccess } from '@/lib/serverAuth';
 import type { Price, PriceReq } from '@/lib/pricesClient';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
-  const auth = await requireAuth(req, { bucket: 'odds' });
+  const auth = await allowOpenAccess(req, 'odds', 30);
   if (!auth.ok) return auth.response;
   const b = (await req.json().catch(() => null)) as { legs?: unknown } | null;
   const legs = Array.isArray(b?.legs)
@@ -23,7 +23,8 @@ export async function POST(req: Request) {
     prices[k] = null;
     if (stop || Date.now() > deadline) continue;
     try {
-      const fk = (l.home + '|' + l.away).toLowerCase();
+      const dayTag = l.kickoff ? String(l.kickoff).slice(0, 10) : '';
+      const fk = `${l.home}|${l.away}|${dayTag}`.toLowerCase();
       if (!fx.has(fk)) fx.set(fk, await findFixtureId(l.home, l.away, l.kickoff));
       const id = fx.get(fk);
       if (!id) continue;

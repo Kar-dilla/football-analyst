@@ -5,12 +5,14 @@ import type { Pick } from '@/lib/types';
 import { useApp } from '@/components/AppProvider';
 import { getCompetition } from '@/lib/registry';
 import { betLabel } from '@/lib/label';
+import { stakeOf } from '@/lib/stats';
 import Shortlist from '@/components/Shortlist';
 import { Accordion, EmptyState, Field } from '@/components/ui';
 
 type Result = 'won' | 'lost' | 'void';
 const RESULTS: [Result, string, string | undefined][] = [['won', 'Won', 'var(--ok)'], ['lost', 'Lost', 'var(--bad)'], ['void', 'Void', undefined]];
 const SPLIT = { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 } as const;
+const GRID2 = { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 } as const;
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
@@ -23,29 +25,93 @@ function age(iso: string): string {
   return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 
-function OddsInput({ pick, onPatch }: { pick: Pick; onPatch: (id: string, patch: Partial<Pick>) => void }) {
-  const saved = pick.odds !== undefined ? String(pick.odds) : '';
-  const [text, setText] = useState(saved);
-  const save = () => {
-    const v = parseFloat(text);
-    if (Number.isFinite(v) && v >= 1.01) {
-      if (v !== pick.odds) { onPatch(pick.id, { odds: v }); }
-    } else {
-      setText(saved);
-    }
+function OpenPickCard({ pick, onPatch, onDelete, notify }: {
+  pick: Pick;
+  onPatch: (id: string, patch: Partial<Pick>) => void;
+  onDelete: (id: string) => void;
+  notify: (msg: string, undo?: () => void) => void;
+}) {
+  const a = pick.analysis;
+  const league = getCompetition(a.query.competitionId ?? '')?.name;
+  const [oddsText, setOddsText] = useState(pick.odds !== undefined ? String(pick.odds) : '');
+  const [stakeText, setStakeText] = useState(pick.stake !== undefined ? String(pick.stake) : '');
+
+  const parsedOdds = () => {
+    const v = parseFloat(oddsText);
+    return Number.isFinite(v) && v >= 1.01 ? Math.round(v * 100) / 100 : undefined;
   };
-  const p = pick.analysis.probability;
-  const fair = p > 0 ? Math.round(100 / p) / 100 : 0;
-  const o = pick.odds;
-  const diff = o !== undefined && fair > 0 ? o / fair - 1 : null;
+  const parsedStake = () => {
+    const v = parseFloat(stakeText);
+    return Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : undefined;
+  };
+
+  const commitInputs = () => {
+    const o = parsedOdds();
+    const s = parsedStake();
+    const patch: Partial<Pick> = {};
+    if (o !== undefined && o !== pick.odds) patch.odds = o;
+    if (s !== undefined && s !== pick.stake) patch.stake = s;
+    if (Object.keys(patch).length > 0) onPatch(pick.id, patch);
+  };
+
+  const settle = (result: Result) => {
+    // Capture current typed odds & stake synchronously so mobile taps never lose them to onBlur races
+    const o = parsedOdds();
+    const s = parsedStake();
+    const patch: Partial<Pick> = {
+      result,
+      settledAt: new Date().toISOString(),
+      ...(o !== undefined ? { odds: o } : {}),
+      ...(s !== undefined ? { stake: s } : {}),
+    };
+    onPatch(pick.id, patch);
+    notify('Marked ' + result, () => {
+      onPatch(pick.id, { result: undefined, settledAt: undefined });
+    });
+  };
+
+  const fair = pick.fairOdds && pick.fairOdds > 0 ? pick.fairOdds : (a.probability > 0 ? 1 / a.probability : 0);
+  const activeOdds = parsedOdds() ?? pick.odds;
+  const activeStake = parsedStake() ?? stakeOf(pick);
+  const diff = activeOdds !== undefined && fair > 0 ? activeOdds / fair - 1 : null;
+  const toWin = activeOdds !== undefined ? activeStake * (activeOdds - 1) : null;
+
   return (
-    <div>
-      <Field label="Odds you took">
-        <input className="input" type="number" inputMode="decimal" step="0.01" min="1.01" placeholder="e.g. 1.25" value={text} onChange={(e) => setText(e.target.value)} onBlur={save} />
-      </Field>
-      {o !== undefined && diff !== null && (
-        <div className="label" style={{ marginTop: 6 }}>Fair {fair.toFixed(2)} · you {o.toFixed(2)} ({diff >= 0 ? '+' : '−'}{Math.abs(diff * 100).toFixed(1)}% vs fair)</div>
+    <div className="card stack">
+      <div style={SPLIT}>
+        <span style={{ minWidth: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <span className="h2" style={{ overflowWrap: 'anywhere' }}>{betLabel(a.query)}</span>
+          {pick.live && <span className="badge accent">Live</span>}
+        </span>
+        <span className="num" style={{ fontSize: 26, fontWeight: 700 }}>{pct(a.probability)}</span>
+      </div>
+      <div className="muted">{a.query.home} vs {a.query.away}{league ? ` · ${league}` : ''}</div>
+      {pick.live && <div className="label">{`Saved at ${pick.live.minute}' · ${pick.live.homeGoals}-${pick.live.awayGoals}`}</div>}
+      <div className="row">
+        <span className="label">Saved {age(a.createdAt)}</span>
+        {fair > 0 && <span className="chip">Fair {fair.toFixed(2)}</span>}
+        {pick.usedGapFill && <span className="badge">Used extra info</span>}
+      </div>
+      <div style={GRID2}>
+        <Field label="Odds taken">
+          <input className="input" type="number" inputMode="decimal" step="0.01" min="1.01" placeholder={fair > 0 ? `e.g. ${fair.toFixed(2)}` : 'e.g. 1.85'} value={oddsText} onChange={(e) => setOddsText(e.target.value)} onBlur={commitInputs} />
+        </Field>
+        <Field label="Stake (units)">
+          <input className="input" type="number" inputMode="decimal" step="0.1" min="0.01" placeholder="1.0" value={stakeText} onChange={(e) => setStakeText(e.target.value)} onBlur={commitInputs} />
+        </Field>
+      </div>
+      {activeOdds !== undefined && diff !== null && (
+        <div className="label">
+          {diff >= 0 ? '+' : '−'}{Math.abs(diff * 100).toFixed(1)}% vs fair
+          {toWin !== null ? ` · Win +${toWin.toFixed(2)}u / Lose −${activeStake.toFixed(2)}u` : ''}
+        </div>
       )}
+      <div className="row" style={{ flexWrap: 'nowrap' }}>
+        {RESULTS.map(([r, label, color]) => (
+          <button key={r} type="button" className="btn secondary" style={{ flex: 1, minWidth: 0, ...(color ? { borderColor: color, color } : {}) }} onClick={() => settle(r)}>{label}</button>
+        ))}
+      </div>
+      <div><button type="button" className="btn ghost sm" onClick={() => { if (window.confirm('Delete this pick?')) onDelete(pick.id); }}>Delete</button></div>
     </div>
   );
 }
@@ -55,48 +121,20 @@ export default function OpenPicks({ picks }: { picks: Pick[]; onChange?: () => v
   const open = picks
     .filter((p) => p.result === undefined)
     .sort((a, b) => b.analysis.createdAt.localeCompare(a.analysis.createdAt));
-  const settle = (p: Pick, result: Result) => {
-    patchPickRecord(p.id, { result, settledAt: new Date().toISOString() });
-    notify('Marked ' + result, () => {
-      patchPickRecord(p.id, { result: undefined, settledAt: undefined });
-    });
-  };
-  const del = (p: Pick) => {
-    if (!window.confirm('Delete this pick?')) return;
-    deletePickRecord(p.id);
-  };
+
   if (open.length === 0) return <EmptyState title="No open picks" body="Save a pick from an analysis and it shows up here until you mark the result." />;
   return (
     <div className="stack">
       {open.length >= 2 && <Accordion title="Highest probability first"><Shortlist picks={picks} /></Accordion>}
-      {open.map((p) => {
-        const a = p.analysis;
-        const league = getCompetition(a.query.competitionId ?? '')?.name;
-        return (
-          <div key={p.id} className="card stack">
-            <div style={SPLIT}>
-              <span style={{ minWidth: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                <span className="h2" style={{ overflowWrap: 'anywhere' }}>{betLabel(a.query)}</span>
-                {p.live && <span className="badge accent">Live</span>}
-              </span>
-              <span className="num" style={{ fontSize: 26, fontWeight: 700 }}>{pct(a.probability)}</span>
-            </div>
-            <div className="muted">{a.query.home} vs {a.query.away}{league ? ` · ${league}` : ''}</div>
-            {p.live && <div className="label">{`Saved at ${p.live.minute}' · ${p.live.homeGoals}-${p.live.awayGoals}`}</div>}
-            <div className="row">
-              <span className="label">Saved {age(a.createdAt)}</span>
-              {p.usedGapFill && <span className="badge">Used extra info</span>}
-            </div>
-            <OddsInput pick={p} onPatch={patchPickRecord} />
-            <div className="row" style={{ flexWrap: 'nowrap' }}>
-              {RESULTS.map(([r, label, color]) => (
-                <button key={r} type="button" className="btn secondary" style={{ flex: 1, minWidth: 0, ...(color ? { borderColor: color, color } : {}) }} onClick={() => settle(p, r)}>{label}</button>
-              ))}
-            </div>
-            <div><button type="button" className="btn ghost sm" onClick={() => del(p)}>Delete</button></div>
-          </div>
-        );
-      })}
+      {open.map((p) => (
+        <OpenPickCard
+          key={p.id}
+          pick={p}
+          onPatch={patchPickRecord}
+          onDelete={deletePickRecord}
+          notify={notify}
+        />
+      ))}
     </div>
   );
 }

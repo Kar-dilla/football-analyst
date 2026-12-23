@@ -1,7 +1,7 @@
 import { bestPicks } from '@/lib/best';
 import type { AllowedLines, AllowedRange } from '@/lib/best';
 import { getCompetition } from '@/lib/registry';
-import { requireAuth } from '@/lib/serverAuth';
+import { allowOpenAccess } from '@/lib/serverAuth';
 import { loadMatchesPanel, loadTeamStatsAnywhere } from '@/lib/sources/csv';
 import type { MatchesPanel } from '@/lib/types';
 
@@ -58,7 +58,7 @@ const withTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
   Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
 
 export async function POST(req: Request): Promise<Response> {
-  const auth = await requireAuth(req, { bucket: 'analysis' });
+  const auth = await allowOpenAccess(req, 'best', 30);
   if (!auth.ok) return auth.response;
   const b = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!b || typeof b !== 'object' || Array.isArray(b)) return bad();

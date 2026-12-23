@@ -131,7 +131,7 @@ export default function BestPick({ onAnalyze, onAdd }: {
       {!own && it.shift !== 0 && (
         <div className="muted">Stats {pct(it.modelProbability)} → after news {pct(it.probability)}{it.note ? ` — ${it.note}` : ''}</div>
       )}
-      <OddsCheck fairOdds={it.fairOdds} live={prices[priceKey({ home: it.query.home, away: it.query.away, market: it.query.market, side: it.query.side, line: it.query.line })] ?? null} />
+      <OddsCheck fairOdds={it.fairOdds} probability={it.probability} live={prices[priceKey({ home: it.query.home, away: it.query.away, market: it.query.market, side: it.query.side, line: it.query.line })] ?? null} />
       <div className="row" style={{ flexWrap: 'nowrap' }}>
         <button type="button" className="btn secondary" style={{ flex: 1 }} onClick={() => onAnalyze(it, used.comp)}>Analyze</button>
         <button type="button" className="btn" style={{ flex: 1 }} onClick={() => onAdd(it, used.match)}>Add to slip</button>

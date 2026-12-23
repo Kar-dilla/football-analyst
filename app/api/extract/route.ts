@@ -1,5 +1,5 @@
 import { extractFacts } from '@/lib/ai';
-import { requireAuth } from '@/lib/serverAuth';
+import { allowOpenAccess } from '@/lib/serverAuth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -23,7 +23,7 @@ const fail = (e: unknown): Response => {
 };
 
 export async function POST(req: Request): Promise<Response> {
-  const auth = await requireAuth(req, { bucket: 'extract' });
+  const auth = await allowOpenAccess(req, 'extract', 20);
   if (!auth.ok) return auth.response;
   const b = (await req.json().catch(() => null)) as { text?: unknown } | null;
   const text = typeof b?.text === 'string' ? b.text.trim() : '';

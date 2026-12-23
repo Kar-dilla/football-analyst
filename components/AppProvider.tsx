@@ -251,7 +251,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   function savePickNow() {
     if (!analysis) return;
-    addPickRecord({ id: crypto.randomUUID(), analysis, threshold, usedGapFill });
+    const fairOdds = analysis.probability > 0 ? Math.round((1 / analysis.probability) * 100) / 100 : undefined;
+    addPickRecord({ id: crypto.randomUUID(), analysis, threshold, usedGapFill, ...(fairOdds ? { fairOdds } : {}) });
   }
 
   function addAnalysisToSlip(): LegResult {
