@@ -3,7 +3,7 @@ import { bestPicks } from '@/lib/best';
 import { espnSlug, fetchFixtures } from '@/lib/livefeed';
 import type { Fixture } from '@/lib/livefeed';
 import { getCompetition } from '@/lib/registry';
-import { DEFAULT_DRAW_MAX, DEFAULT_DRAW_MIN, HARD_MAX_P, HARD_MIN_P, normalizeFilters, windowOffsets } from '@/lib/dailySlips';
+import { DEFAULT_DRAW_MAX, DEFAULT_DRAW_MIN, HARD_MAX_P, HARD_MIN_P, matchesOuSide, normalizeFilters, windowOffsets } from '@/lib/dailySlips';
 import type { DailyLeg } from '@/lib/dailySlips';
 import { recordLegs } from '@/lib/recordLegs';
 import { allowOpenAccess } from '@/lib/serverAuth';
@@ -108,6 +108,7 @@ export async function POST(req: Request) {
         for (const c of res.candidates ?? []) {
           const p = c.probability;
           if (!f.markets.includes(c.group)) continue;
+          if (!matchesOuSide(c.group, c.query.side, f.ouSide)) continue;
           if (p < lo || p > f.maxP || p >= HARD_MAX_P || c.fairOdds < f.minLegOdds) continue;
           if (!best || p > best.probability) best = c;
         }

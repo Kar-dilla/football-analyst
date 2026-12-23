@@ -43,10 +43,20 @@ export interface DailyFilters {
   drawMinP?: number;      // draw leg minimum probability, fraction, clamped to 0.20 to 0.50 (default 0.25)
   drawMaxP?: number;      // draw leg maximum probability, fraction, clamped to 0.20 to 0.50 (default 0.45)
   maxShared?: number;     // legs a later slip may reuse from earlier slips, 0 to 10 (default 0 = every slip uses different legs)
+  ouSide?: OuSide;        // 'all' = overs & unders, 'over' = overs only, 'under' = unders only (applies to O/U markets)
 }
 
+export type OuSide = 'all' | 'over' | 'under';
+export const OU_MARKETS: string[] = ['goals', 'firsthalf', 'secondhalf', 'corners', 'cards'];
 // handicap, fhdc (1st half double chance) and shdc (2nd half double chance) are the extra markets.
 export const ALL_MARKETS: string[] = ['goals', 'btts', 'result', 'doublechance', 'firsthalf', 'secondhalf', 'corners', 'cards', 'handicap', 'fhdc', 'shdc'];
+
+// True when a candidate/leg satisfies the Over/Under direction filter. Non-O/U markets always pass.
+export function matchesOuSide(group: string | undefined, side: string | undefined, ouSide: OuSide = 'all'): boolean {
+  if (ouSide === 'all') return true;
+  if (!group || !OU_MARKETS.includes(group)) return true;
+  return side === ouSide;
+}
 // Draw legs live in their own range. Hard limits the user can never override: 0.20 to 0.50.
 export const HARD_DRAW_MIN = 0.2;
 export const HARD_DRAW_MAX = 0.5;
@@ -71,6 +81,7 @@ export const DEFAULT_FILTERS: DailyFilters = {
   drawMinP: DEFAULT_DRAW_MIN,
   drawMaxP: DEFAULT_DRAW_MAX,
   maxShared: 0,
+  ouSide: 'all',
 };
 // Hard limit the user can never override: a leg must be >= HARD_MIN_P and < HARD_MAX_P.
 export const HARD_MIN_P = 0.55;
@@ -150,6 +161,7 @@ export function normalizeFilters(raw?: unknown): DailyFilters {
     drawMinP,
     drawMaxP,
     maxShared,
+    ouSide: r.ouSide === 'over' || r.ouSide === 'under' ? r.ouSide : 'all',
     ...(from ? { from, to } : {}),
   };
 }
@@ -176,6 +188,7 @@ function clean(legs: DailyLeg[], f: DailyFilters): DailyLeg[] {
   for (const l of Array.isArray(legs) ? legs : []) {
     if (!l || typeof l.probability !== 'number' || !Number.isFinite(l.probability)) continue;
     if (l.probability < lo || l.probability > f.maxP || l.probability >= HARD_MAX_P) continue;
+    if (!matchesOuSide(l.group, l.side, f.ouSide)) continue;
     if (Number.isFinite(wf) && Number.isFinite(wt)) {
       const k = Date.parse(l.kickoff);
       if (!(k >= wf && k < wt)) continue;
