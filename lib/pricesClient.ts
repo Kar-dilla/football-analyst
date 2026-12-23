@@ -1,6 +1,6 @@
 import { apiFetch } from '@/lib/apiFetch';
-export interface Price { odd: number; book: string; median?: number; books?: number }
-export interface PriceReq { home: string; away: string; kickoff?: string; market?: string; side?: string; line?: number }
+export interface Price { odd: number; book: string; median?: number; books?: number; devigOdd?: number; marginPct?: number }
+export interface PriceReq { home: string; away: string; kickoff?: string; competitionId?: string; market?: string; side?: string; line?: number }
 
 export const priceKey = (l: PriceReq) => [l.home, l.away, l.market, l.side, l.line].join('|').toLowerCase();
 
@@ -12,7 +12,7 @@ export async function fetchPrices(legs: PriceReq[]): Promise<Record<string, Pric
     const k = priceKey(l);
     if (seen.has(k)) continue;
     seen.add(k);
-    req.push({ home: l.home, away: l.away, kickoff: l.kickoff, market: l.market, side: l.side, line: l.line });
+    req.push({ home: l.home, away: l.away, kickoff: l.kickoff, competitionId: l.competitionId, market: l.market, side: l.side, line: l.line });
   }
   if (req.length === 0) return {};
   try {

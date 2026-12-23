@@ -11,8 +11,8 @@ import { allowOpenAccess } from '@/lib/serverAuth';
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
-const MAX_FIXTURES = 8; // per league, per day
-const CONCURRENCY = 3;
+const MAX_FIXTURES = 20; // per league, per day (stops skipping weekend fixtures #9-#20)
+const CONCURRENCY = 4;
 const TIMEOUT_MS = 15000;
 const DEADLINE_MS = 50000; // stop starting new matches after this, so a many-day request still answers inside maxDuration
 const RECORD_MS = 4000; // recording the legs may delay the answer by this much at most
@@ -28,7 +28,7 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 }
 
 export async function POST(req: Request) {
-  const auth = await allowOpenAccess(req, 'daily', 40);
+  const auth = await allowOpenAccess(req, 'daily', 350);
   if (!auth.ok) return auth.response;
   let body: { competitionId?: unknown; tz?: unknown; filters?: unknown; dayOffset?: unknown; from?: unknown; to?: unknown } = {};
   try {
@@ -118,6 +118,7 @@ export async function POST(req: Request) {
           competitionId, competitionName: competition.name,
           label: best.label, probability: best.probability,
           group: best.group, market: best.query.market, side: best.query.side, line: best.query.line, fairOdds: best.fairOdds,
+          sampleSize: res.sampleSize, tier: String(res.tier), hasStrengths: res.hasStrengths,
         };
       } catch {
         return null;

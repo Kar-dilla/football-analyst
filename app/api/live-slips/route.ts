@@ -100,7 +100,7 @@ async function one(m: LiveMatch, cid: string, name: string, f: F): Promise<Daily
 }
 
 export async function POST(req: Request): Promise<Response> {
-  const auth = await allowOpenAccess(req, 'liveSlips', 40);
+  const auth = await allowOpenAccess(req, 'liveSlips', 120);
   if (!auth.ok) return auth.response;
   try {
     const b = await req.json().catch(() => null);

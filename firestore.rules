@@ -89,12 +89,15 @@ service cloud.firestore {
 
     function isValidSavedPick(data, userId, pickId) {
       return data.keys().hasAll(['ownerId', 'pickId', 'threshold', 'usedGapFill', 'analysis', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'pickId', 'threshold', 'usedGapFill', 'odds', 'result', 'settledAt', 'analysis', 'live', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'pickId', 'threshold', 'usedGapFill', 'odds', 'closingOdds', 'stake', 'fairOdds', 'result', 'settledAt', 'analysis', 'live', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
         && data.pickId is string && data.pickId == pickId && isValidId(data.pickId)
         && data.threshold is number && data.threshold >= 0 && data.threshold <= 1
         && data.usedGapFill is bool
         && isOptionalNumber(data, 'odds', 1.01, 1000)
+        && isOptionalNumber(data, 'closingOdds', 1.01, 1000)
+        && isOptionalNumber(data, 'stake', 0.01, 1000000)
+        && isOptionalNumber(data, 'fairOdds', 1.01, 1000)
         && (!('result' in data) || (data.result is string && data.result in ['won', 'lost', 'void']))
         && isOptionalString(data, 'settledAt', 40)
         && data.analysis is map && data.analysis.size() <= 30
@@ -213,8 +216,8 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action: Owner updates odds or settles/reopens pick result
-            incoming().diff(existing()).affectedKeys().hasOnly(['odds', 'result', 'settledAt', 'updatedAt'])
+            // Action: Owner updates odds/closingOdds/stake or settles/reopens pick result
+            incoming().diff(existing()).affectedKeys().hasOnly(['odds', 'closingOdds', 'stake', 'fairOdds', 'result', 'settledAt', 'updatedAt'])
           );
         allow delete: if isVerified() && isValidId(userId) && isValidId(pickId) && isOwner(userId);
       }

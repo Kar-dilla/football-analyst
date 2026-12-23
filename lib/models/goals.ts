@@ -1,5 +1,6 @@
 import type { BaseResult, LadderRow, MatchData } from '@/lib/types';
 import { scoreGrid } from '@/lib/models/poisson';
+import { calibrateProb } from '@/lib/models/calibration';
 
 const clamp = (p: number) => Math.min(1, Math.max(0, p));
 const isNum = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
@@ -20,7 +21,9 @@ export function expectedGoals(data: MatchData): { lh: number; la: number } | nul
     if (![home.gf, home.ga, away.gf, away.ga, leagueAvg.goals].every((n) => Number.isFinite(n) && n >= 0)) return null;
     const rawH = (home.gf + away.ga) / 2;
     const rawA = (away.gf + home.ga) / 2;
-    const total = 0.75 * (rawH + rawA) + 0.25 * leagueAvg.goals;
+    const minGames = Math.max(0, Math.min(home.games || 0, away.games || 0));
+    const wTeam = minGames / (minGames + 8); // 3g->0.27, 8g->0.50, 24g->0.75
+    const total = wTeam * (rawH + rawA) + (1 - wTeam) * leagueAvg.goals;
     const raw = rawH + rawA;
     const baseH = raw > 0 ? (rawH * total) / raw : total / 2;
     const baseA = raw > 0 ? (rawA * total) / raw : total / 2;
@@ -96,13 +99,14 @@ export function goalsModel(data: MatchData, opts?: { rho?: number; spread?: numb
   const { market, side, line } = query;
   let probability: number | undefined;
   let ladder: LadderRow[] | undefined;
+  const calibTemp = data.strengths?.calibTemp;
   if (market === 'goals_ou') {
     if (typeof line !== 'number' || !Number.isFinite(line) || line < 0) return null;
     if (side !== 'over' && side !== 'under') return null;
     const over = overAt(line);
     probability = side === 'over' ? over : 1 - over;
     ladder = LADDER_LINES.map((l) => {
-      const o = clamp(overAt(l));
+      const o = clamp(calibrateProb(overAt(l), calibTemp));
       return { line: l, over: o, under: 1 - o };
     });
   } else if (market === 'btts' || market === '1x2' || market === 'double_chance') {
@@ -116,8 +120,8 @@ export function goalsModel(data: MatchData, opts?: { rho?: number; spread?: numb
 
   return {
     market,
-    probability: clamp(probability),
-    method: 'poisson-dc-mix',
+    probability: clamp(calibrateProb(probability, calibTemp)),
+    method: calibTemp && Math.abs(calibTemp - 1) >= 0.005 ? 'poisson-dc-cal' : 'poisson-dc-mix',
     sampleSize: Math.min(home.games, away.games),
     ...(ladder ? { ladder } : {}),
   };

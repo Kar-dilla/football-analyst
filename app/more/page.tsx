@@ -21,9 +21,9 @@ export default function MorePage() {
         <Coverage />
       </Section>
       <Section title="About">
-        <Notice tone="info">Probabilities come from team stats, optionally nudged by news (at most 8 points). Bookmaker odds can be checked automatically when API-Football odds data is configured, or entered manually to check edge vs fair odds.</Notice>
-        <Notice tone="info">A backtest on 366 Premier League matches found goals lines close to league base rates; only match results showed a small edge. Treat these numbers as a screening tool.</Notice>
-        <p className="muted" style={{ margin: 0 }}>When signed in, your picks, slip, settings, and bankroll sync to your cloud account. Use Export JSON on the Log tab anytime for a backup.</p>
+        <Notice tone="info">Probabilities come from team stats blended with shot quality and recency weighting, calibrated against historical closing odds, and optionally nudged by news (at most 8 points). Bookmaker odds pull automatically from API-Football or The Odds API when configured, or can be entered manually.</Notice>
+        <Notice tone="info">Treat model probabilities and EV as a screening tool. Tracking closing odds (CLV) across 30–50 picks reveals edge much faster than win/loss streaks alone.</Notice>
+        <p className="muted" style={{ margin: 0 }}>When signed in, your picks, slip, and settings sync to your cloud account. Use Export JSON on the Log tab anytime for a backup.</p>
       </Section>
     </main>
   );

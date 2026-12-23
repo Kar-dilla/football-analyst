@@ -12,7 +12,7 @@ import { Accordion, EmptyState, Field } from '@/components/ui';
 type Result = 'won' | 'lost' | 'void';
 const RESULTS: [Result, string, string | undefined][] = [['won', 'Won', 'var(--ok)'], ['lost', 'Lost', 'var(--bad)'], ['void', 'Void', undefined]];
 const SPLIT = { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 } as const;
-const GRID2 = { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 } as const;
+const GRID_INPUTS = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(92px, 1fr))', gap: 10 } as const;
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
@@ -34,10 +34,15 @@ function OpenPickCard({ pick, onPatch, onDelete, notify }: {
   const a = pick.analysis;
   const league = getCompetition(a.query.competitionId ?? '')?.name;
   const [oddsText, setOddsText] = useState(pick.odds !== undefined ? String(pick.odds) : '');
+  const [closingText, setClosingText] = useState(pick.closingOdds !== undefined ? String(pick.closingOdds) : '');
   const [stakeText, setStakeText] = useState(pick.stake !== undefined ? String(pick.stake) : '');
 
   const parsedOdds = () => {
     const v = parseFloat(oddsText);
+    return Number.isFinite(v) && v >= 1.01 ? Math.round(v * 100) / 100 : undefined;
+  };
+  const parsedClosing = () => {
+    const v = parseFloat(closingText);
     return Number.isFinite(v) && v >= 1.01 ? Math.round(v * 100) / 100 : undefined;
   };
   const parsedStake = () => {
@@ -47,21 +52,25 @@ function OpenPickCard({ pick, onPatch, onDelete, notify }: {
 
   const commitInputs = () => {
     const o = parsedOdds();
+    const c = parsedClosing();
     const s = parsedStake();
     const patch: Partial<Pick> = {};
     if (o !== undefined && o !== pick.odds) patch.odds = o;
+    if (c !== undefined && c !== pick.closingOdds) patch.closingOdds = c;
     if (s !== undefined && s !== pick.stake) patch.stake = s;
     if (Object.keys(patch).length > 0) onPatch(pick.id, patch);
   };
 
   const settle = (result: Result) => {
-    // Capture current typed odds & stake synchronously so mobile taps never lose them to onBlur races
+    // Capture current typed odds, closing odds & stake synchronously so mobile taps never lose them to onBlur races
     const o = parsedOdds();
+    const c = parsedClosing();
     const s = parsedStake();
     const patch: Partial<Pick> = {
       result,
       settledAt: new Date().toISOString(),
       ...(o !== undefined ? { odds: o } : {}),
+      ...(c !== undefined ? { closingOdds: c } : {}),
       ...(s !== undefined ? { stake: s } : {}),
     };
     onPatch(pick.id, patch);
@@ -72,8 +81,10 @@ function OpenPickCard({ pick, onPatch, onDelete, notify }: {
 
   const fair = pick.fairOdds && pick.fairOdds > 0 ? pick.fairOdds : (a.probability > 0 ? 1 / a.probability : 0);
   const activeOdds = parsedOdds() ?? pick.odds;
+  const activeClosing = parsedClosing() ?? pick.closingOdds;
   const activeStake = parsedStake() ?? stakeOf(pick);
   const diff = activeOdds !== undefined && fair > 0 ? activeOdds / fair - 1 : null;
+  const clv = activeOdds !== undefined && activeClosing !== undefined ? activeOdds / activeClosing - 1 : null;
   const toWin = activeOdds !== undefined ? activeStake * (activeOdds - 1) : null;
 
   return (
@@ -92,18 +103,30 @@ function OpenPickCard({ pick, onPatch, onDelete, notify }: {
         {fair > 0 && <span className="chip">Fair {fair.toFixed(2)}</span>}
         {pick.usedGapFill && <span className="badge">Used extra info</span>}
       </div>
-      <div style={GRID2}>
+      <div style={GRID_INPUTS}>
         <Field label="Odds taken">
           <input className="input" type="number" inputMode="decimal" step="0.01" min="1.01" placeholder={fair > 0 ? `e.g. ${fair.toFixed(2)}` : 'e.g. 1.85'} value={oddsText} onChange={(e) => setOddsText(e.target.value)} onBlur={commitInputs} />
+        </Field>
+        <Field label="Closing odds">
+          <input className="input" type="number" inputMode="decimal" step="0.01" min="1.01" placeholder="Optional" value={closingText} onChange={(e) => setClosingText(e.target.value)} onBlur={commitInputs} />
         </Field>
         <Field label="Stake (units)">
           <input className="input" type="number" inputMode="decimal" step="0.1" min="0.01" placeholder="1.0" value={stakeText} onChange={(e) => setStakeText(e.target.value)} onBlur={commitInputs} />
         </Field>
       </div>
-      {activeOdds !== undefined && diff !== null && (
-        <div className="label">
-          {diff >= 0 ? '+' : '−'}{Math.abs(diff * 100).toFixed(1)}% vs fair
-          {toWin !== null ? ` · Win +${toWin.toFixed(2)}u / Lose −${activeStake.toFixed(2)}u` : ''}
+      {(activeOdds !== undefined && (diff !== null || clv !== null)) && (
+        <div className="row" style={{ gap: 10 }}>
+          {diff !== null && (
+            <span className="label">
+              {diff >= 0 ? '+' : '−'}{Math.abs(diff * 100).toFixed(1)}% vs fair
+              {toWin !== null ? ` · Win +${toWin.toFixed(2)}u / Lose −${activeStake.toFixed(2)}u` : ''}
+            </span>
+          )}
+          {clv !== null && (
+            <span className="label num" style={{ fontWeight: 700, color: clv > 0 ? 'var(--ok)' : clv < 0 ? 'var(--bad)' : undefined }}>
+              CLV {clv >= 0 ? '+' : '−'}{Math.abs(clv * 100).toFixed(1)}%
+            </span>
+          )}
         </div>
       )}
       <div className="row" style={{ flexWrap: 'nowrap' }}>

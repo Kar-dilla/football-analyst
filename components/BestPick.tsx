@@ -109,7 +109,7 @@ export default function BestPick({ onAnalyze, onAdd }: {
       setRes(d as Res); setUsed({ match: m, comp });
       void refreshAccount();
       const found = [...(d.mine ? [d.mine] : []), ...(d.top ?? [])] as MenuItem[];
-      void fetchPrices(found.map((it) => ({ home: it.query.home, away: it.query.away, market: it.query.market, side: it.query.side, line: it.query.line }))).then((p) => setPrices((o) => ({ ...o, ...p })));
+      void fetchPrices(found.map((it) => ({ home: it.query.home, away: it.query.away, competitionId: it.query.competitionId, market: it.query.market, side: it.query.side, line: it.query.line }))).then((p) => setPrices((o) => ({ ...o, ...p })));
     } catch (e) { setErr(e instanceof Error ? e.message : 'Request failed'); }
     setBusy(false);
   }
@@ -176,7 +176,17 @@ export default function BestPick({ onAnalyze, onAdd }: {
         {busy && <div className="card"><Skeleton lines={4} height={18} /></div>}
         {res && (res.top.length === 0 ? <EmptyState title="No pick reaches 55%" body={res.note} /> : (
           <>
-            <div className="muted">{res.basis}</div>
+            <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+              {(() => {
+                const n = typeof res.sampleSize === 'number' ? res.sampleSize : 0;
+                const high = n >= 12 && res.tier === 'A' && res.hasStrengths !== false;
+                const med = n >= 6 && res.tier !== 'C';
+                const cls = high ? 'badge ok' : med ? 'badge' : 'badge warn';
+                const lbl = high ? `High data · ${n}g` : med ? `Med data · ${n}g` : `Low data · ${n}g`;
+                return <span className={cls}>{lbl}</span>;
+              })()}
+              <span className="muted" style={{ fontSize: 13 }}>{res.basis}</span>
+            </div>
             {res.matches && (
               <div className="card stack">
                 <button type="button" aria-expanded={showMatches} onClick={() => setShowMatches((v) => !v)} style={TOGGLE}>

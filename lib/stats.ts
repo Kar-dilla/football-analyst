@@ -50,6 +50,13 @@ export interface Stats {
     maxDrawdown: number;
     curve: PnlPoint[];
   };
+  clv: {
+    n: number;
+    avgPct: number | null;
+    beatRate: number | null;
+    avgClosingOdds: number | null;
+    ready: boolean;
+  };
   byKind: { prematch: Rate; live: Rate };
 }
 
@@ -68,6 +75,16 @@ export function pnlOfPick(p: Pick): number | null {
   if (p.odds === undefined || !Number.isFinite(p.odds) || p.odds < 1.01) return null;
   const s = stakeOf(p);
   return p.result === 'won' ? s * (p.odds - 1) : -s;
+}
+
+export function clvOfPick(p: Pick): number | null {
+  if (
+    p.odds === undefined || !Number.isFinite(p.odds) || p.odds < 1.01 ||
+    p.closingOdds === undefined || !Number.isFinite(p.closingOdds) || p.closingOdds < 1.01
+  ) {
+    return null;
+  }
+  return p.odds / p.closingOdds - 1;
 }
 
 export function computeStats(picks: Pick[]): Stats {
@@ -173,6 +190,10 @@ export function computeStats(picks: Pick[]): Stats {
     .filter((v): v is number => v !== null);
   const recent = [...chrono].reverse().slice(0, 20);
 
+  const clvPairs = picks
+    .map((p) => ({ val: clvOfPick(p), close: p.closingOdds }))
+    .filter((x): x is { val: number; close: number } => x.val !== null && typeof x.close === 'number');
+
   return {
     settled: settled.length,
     won,
@@ -205,6 +226,13 @@ export function computeStats(picks: Pick[]): Stats {
       breakEven: avgOdds > 0 ? 1 / avgOdds : null,
       maxDrawdown,
       curve,
+    },
+    clv: {
+      n: clvPairs.length,
+      avgPct: clvPairs.length ? mean(clvPairs.map((x) => x.val)) : null,
+      beatRate: clvPairs.length ? clvPairs.filter((x) => x.val > 0).length / clvPairs.length : null,
+      avgClosingOdds: clvPairs.length ? mean(clvPairs.map((x) => x.close)) : null,
+      ready: clvPairs.length >= 30,
     },
     byKind: {
       prematch: rateOf(settled.filter((p) => !p.live)),

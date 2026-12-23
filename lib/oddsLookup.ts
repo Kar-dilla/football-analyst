@@ -9,9 +9,22 @@ interface Bet { name?: string; values?: { value?: string; odd?: string }[] }
 interface Book { name?: string; bets?: Bet[] }
 interface OddsItem { bookmakers?: Book[] }
 
+const MAX_DAILY_ODDS_CALLS = 45; // protect API-Football's 100 req/day free tier (shared with events/lineups)
+const oddsQuota = new Map<string, number>();
+
+function takeQuota(): boolean {
+  const today = new Date().toISOString().slice(0, 10);
+  const used = oddsQuota.get(today) ?? 0;
+  if (used >= MAX_DAILY_ODDS_CALLS) return false;
+  if (oddsQuota.size > 4) oddsQuota.clear();
+  oddsQuota.set(today, used + 1);
+  return true;
+}
+
 async function api(path: string): Promise<unknown[]> {
   const key = process.env.API_FOOTBALL_KEY;
   if (!key) throw new Error('API_FOOTBALL_KEY missing');
+  if (!takeQuota()) throw new Error('Daily odds quota reached');
   const res = await fetch(BASE + path, { headers: { 'x-apisports-key': key }, cache: 'no-store' });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const j = (await res.json()) as { errors?: unknown; response?: unknown };
@@ -158,14 +171,48 @@ function medianOf(nums: number[]): number {
   return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
 }
 
+function complementSides(side: string): string[] {
+  if (side === 'over') return ['under'];
+  if (side === 'under') return ['over'];
+  if (side === 'yes') return ['no'];
+  if (side === 'no') return ['yes'];
+  if (side === '1') return ['X', '2'];
+  if (side === 'X') return ['1', '2'];
+  if (side === '2') return ['1', 'X'];
+  return [];
+}
+
+function devigForBet(market: string, bet: Bet, targetSide: string, targetOdd: number, line?: number): { fairProb: number; marginPct: number } | null {
+  const others = market === 'handicap' ? (targetSide === '1' ? ['2'] : targetSide === '2' ? ['1'] : []) : complementSides(targetSide);
+  if (others.length === 0) return null;
+  let sumInv = 1 / targetOdd;
+  for (const s of others) {
+    let otherOdd: number | null = null;
+    for (const v of bet.values ?? []) {
+      if (!matchesValue(market, v.value ?? '', s, line)) continue;
+      const o = Number(v.odd);
+      if (Number.isFinite(o) && o >= 1.02 && o <= 100) {
+        if (otherOdd === null || o > otherOdd) otherOdd = o;
+      }
+    }
+    if (otherOdd === null) return null;
+    sumInv += 1 / otherOdd;
+  }
+  if (!(sumInv > 0.95 && sumInv < 1.35)) return null;
+  return { fairProb: (1 / targetOdd) / sumInv, marginPct: (sumInv - 1) * 100 };
+}
+
 export function bestPrice(bms: Book[], market: string, side?: string, line?: number): Price | null {
   const aliases = MK_ALIASES[market];
   if (!aliases || !side) return null;
   if ((side === 'over' || side === 'under' || market === 'handicap') && typeof line !== 'number') return null;
 
   const quotes: { odd: number; book: string }[] = [];
+  const devigProbs: number[] = [];
+  const margins: number[] = [];
   for (const b of bms) {
     let foundForBook: number | null = null;
+    let foundBet: Bet | null = null;
     for (const bet of b.bets ?? []) {
       const bname = (bet.name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
       if (!aliases.includes(bname)) continue;
@@ -174,12 +221,22 @@ export function bestPrice(bms: Book[], market: string, side?: string, line?: num
         const odd = Number(v.odd);
         // Sanity bounds: reject broken/suspended quotes
         if (Number.isFinite(odd) && odd >= 1.02 && odd <= 100) {
-          if (foundForBook === null || odd > foundForBook) foundForBook = odd;
+          if (foundForBook === null || odd > foundForBook) {
+            foundForBook = odd;
+            foundBet = bet;
+          }
         }
       }
     }
     if (foundForBook !== null) {
       quotes.push({ odd: foundForBook, book: b.name ?? '' });
+      if (foundBet) {
+        const dv = devigForBet(market, foundBet, side, foundForBook, line);
+        if (dv) {
+          devigProbs.push(dv.fairProb);
+          margins.push(dv.marginPct);
+        }
+      }
     }
   }
 
@@ -193,11 +250,18 @@ export function bestPrice(bms: Book[], market: string, side?: string, line?: num
   const pool = clean.length > 0 ? clean : quotes;
   const best = pool.reduce((a, b) => (b.odd > a.odd ? b : a));
   const cleanMed = Math.round(medianOf(pool.map((q) => q.odd)) * 100) / 100;
+  const medFairProb = devigProbs.length > 0 ? medianOf(devigProbs) : null;
+  const devigOdd = medFairProb && medFairProb > 0.01 && medFairProb < 0.99
+    ? Math.round((1 / medFairProb) * 100) / 100
+    : undefined;
+  const marginPct = margins.length > 0 ? Math.round(medianOf(margins) * 10) / 10 : undefined;
 
   return {
     odd: Math.round(best.odd * 100) / 100,
     book: best.book,
     median: cleanMed,
     books: pool.length,
+    ...(devigOdd !== undefined ? { devigOdd } : {}),
+    ...(marginPct !== undefined ? { marginPct } : {}),
   };
 }

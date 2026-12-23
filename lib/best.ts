@@ -14,7 +14,7 @@ export interface MenuItem {
 }
 export interface AllowedRange { overMin: number; overMax: number; underMin: number; underMax: number }
 export type AllowedLines = Record<'goals' | 'firsthalf' | 'secondhalf' | 'corners' | 'cards', AllowedRange>;
-export interface BestResult { top: MenuItem[]; mine: MenuItem | null; basis: string; tier: Tier; note: string; candidates?: MenuItem[] }
+export interface BestResult { top: MenuItem[]; mine: MenuItem | null; basis: string; tier: Tier; note: string; candidates?: MenuItem[]; sampleSize?: number; hasStrengths?: boolean }
 
 type Side = NonNullable<ParsedQuery['side']>;
 type LineGroup = keyof AllowedLines;
@@ -209,5 +209,7 @@ export async function bestPicks(match: string, competitionId: string, mine?: str
     (top.length
       ? 'Probabilities come from team stats (Poisson model), optionally nudged by news. Bookmaker odds are not known; lines are limited to the ranges you set. Tap Analyze for the full check.'
       : 'No pick reaches 55% for this match within your allowed lines.') + mineNote;
-  return { top, mine: mineItem, basis, tier: competition.tier, note, ...(opts?.all ? { candidates: items } : {}) };
+  const sampleSize = Math.min(data.home?.games ?? 0, data.away?.games ?? 0);
+  const hasStrengths = !!data.strengths;
+  return { top, mine: mineItem, basis, tier: competition.tier, note, sampleSize, hasStrengths, ...(opts?.all ? { candidates: items } : {}) };
 }

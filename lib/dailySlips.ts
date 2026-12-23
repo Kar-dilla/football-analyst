@@ -12,6 +12,12 @@ export interface DailyLeg {
   side?: string;
   line?: number;
   fairOdds?: number;
+  bookOdds?: number;
+  bookName?: string;
+  devigOdd?: number;
+  sampleSize?: number;
+  tier?: string;
+  hasStrengths?: boolean;
   label: string;
   probability: number;
   minute?: number;
@@ -20,7 +26,8 @@ export interface DailyLeg {
 }
 // day = local date key 'YYYY-MM-DD' (set only when slips are built per day); from/to = first and last kickoff (ISO); custom = the 'My target odds' card.
 // sharedWith = earlier slips (same day group) that use some of the same legs; empty when nothing is shared.
-export interface DailySlip { target: number; legs: DailyLeg[]; odds: number; probability: number; note: string; day?: string; from?: string; to?: string; custom?: boolean; sharedWith?: { target: number; count: number }[] }
+// bookOdds = combined bookable odds (real where available, estMargin haircut elsewhere); pricedCount = legs with real quotes.
+export interface DailySlip { target: number; legs: DailyLeg[]; odds: number; bookOdds?: number; pricedCount?: number; probability: number; note: string; day?: string; from?: string; to?: string; custom?: boolean; sharedWith?: { target: number; count: number }[] }
 
 // User filters. Probabilities are fractions 0..1. leagues: [] means all leagues.
 export interface DailyFilters {
@@ -44,8 +51,13 @@ export interface DailyFilters {
   drawMaxP?: number;      // draw leg maximum probability, fraction, clamped to 0.20 to 0.50 (default 0.45)
   maxShared?: number;     // legs a later slip may reuse from earlier slips, 0 to 10 (default 0 = every slip uses different legs)
   ouSide?: OuSide;        // 'all' = overs & unders, 'over' = overs only, 'under' = unders only (applies to O/U markets)
+  estMargin?: number;     // estimated bookmaker margin per leg (0..0.15, default 0.06) used when no real quote is attached
+  strictTarget?: boolean; // true = never accept bookable odds below target (1.00x..1.35x target); false = legacy 0.85x..1.25x
+  rankMode?: RankMode;    // 'safe' = highest probability first, 'value' = highest EV / edge first
+  skipLowSample?: boolean; // true = exclude legs where min(home.games, away.games) < 6
 }
 
+export type RankMode = 'safe' | 'value';
 export type OuSide = 'all' | 'over' | 'under';
 export const OU_MARKETS: string[] = ['goals', 'firsthalf', 'secondhalf', 'corners', 'cards'];
 // handicap, fhdc (1st half double chance) and shdc (2nd half double chance) are the extra markets.
@@ -63,6 +75,7 @@ export const HARD_DRAW_MAX = 0.5;
 export const DEFAULT_DRAW_MIN = 0.25;
 export const DEFAULT_DRAW_MAX = 0.45;
 const DRAW_NOTE = 'Draws are hard to predict. Low confidence.';
+export const DEFAULT_EST_MARGIN = 0.06;
 // The default range is now 0.80 to 0.88 (it used to be 0.55 to 0.88).
 export const DEFAULT_FILTERS: DailyFilters = {
   minP: 0.8,
@@ -82,6 +95,10 @@ export const DEFAULT_FILTERS: DailyFilters = {
   drawMaxP: DEFAULT_DRAW_MAX,
   maxShared: 0,
   ouSide: 'all',
+  estMargin: DEFAULT_EST_MARGIN,
+  strictTarget: true,
+  rankMode: 'safe',
+  skipLowSample: false,
 };
 // Hard limit the user can never override: a leg must be >= HARD_MIN_P and < HARD_MAX_P.
 export const HARD_MIN_P = 0.55;
@@ -107,6 +124,48 @@ const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 const oddsOf = (ls: DailyLeg[]) => ls.reduce((a, l) => a * (1 / l.probability), 1);
 const probOf = (ls: DailyLeg[]) => ls.reduce((a, l) => a * l.probability, 1);
+// Bookable odd for one leg: uses real quote if attached, otherwise fairOdds discounted by estMargin.
+export function bookOddOf(l: DailyLeg, estMargin: number = DEFAULT_EST_MARGIN): { odd: number; real: boolean } {
+  if (typeof l.bookOdds === 'number' && Number.isFinite(l.bookOdds) && l.bookOdds >= 1.02 && l.bookOdds <= 100) {
+    return { odd: l.bookOdds, real: true };
+  }
+  const fair = l.probability > 0 ? 1 / l.probability : 1;
+  const m = clamp(Number.isFinite(estMargin) ? estMargin : DEFAULT_EST_MARGIN, 0, 0.2);
+  return { odd: Math.max(1.01, fair * (1 - m)), real: false };
+}
+const bookOddsOf = (ls: DailyLeg[], estMargin: number = DEFAULT_EST_MARGIN) => ls.reduce((a, l) => a * bookOddOf(l, estMargin).odd, 1);
+const pricedCountOf = (ls: DailyLeg[]) => ls.filter((l) => typeof l.bookOdds === 'number' && Number.isFinite(l.bookOdds) && l.bookOdds >= 1.02).length;
+export function confidenceOf(l: Pick<DailyLeg, 'sampleSize' | 'tier' | 'hasStrengths'>): { level: 'high' | 'medium' | 'low'; score: number; label: string } {
+  const n = typeof l.sampleSize === 'number' && Number.isFinite(l.sampleSize) ? l.sampleSize : 10;
+  const tierBonus = l.tier === 'A' ? 1 : l.tier === 'B' ? 0.82 : 0.65;
+  const strBonus = l.hasStrengths ? 1 : 0.82;
+  const sizeFactor = clamp(n / 18, 0.3, 1);
+  const score = r2(sizeFactor * tierBonus * strBonus);
+  if (n >= 12 && l.tier === 'A' && l.hasStrengths !== false) return { level: 'high', score, label: `High · ${n}g` };
+  if (n >= 6 && l.tier !== 'C') return { level: 'medium', score, label: `Med · ${n}g` };
+  return { level: 'low', score, label: typeof l.sampleSize === 'number' ? `Low · ${n}g` : 'Low' };
+}
+export function evOf(l: DailyLeg, estMargin: number = DEFAULT_EST_MARGIN): { ev: number; edgeVsDevig: number | null; real: boolean; odd: number } {
+  const b = bookOddOf(l, estMargin);
+  const ev = l.probability * b.odd - 1;
+  const edgeVsDevig = typeof l.devigOdd === 'number' && l.devigOdd > 1 ? l.probability * l.devigOdd - 1 : null;
+  return { ev, edgeVsDevig, real: b.real, odd: b.odd };
+}
+export function topSinglesOf(legs: DailyLeg[], rankMode: RankMode = 'safe', estMargin: number = DEFAULT_EST_MARGIN, limit = 5): DailyLeg[] {
+  const sorted = [...legs].sort((a, b) => {
+    if (rankMode === 'value') {
+      const ea = evOf(a, estMargin);
+      const eb = evOf(b, estMargin);
+      // Real-priced quotes always outrank unpriced estimates in Value mode
+      if (ea.real !== eb.real) return ea.real ? -1 : 1;
+      const sa = (ea.edgeVsDevig ?? ea.ev) * (0.5 + 0.5 * confidenceOf(a).score);
+      const sb = (eb.edgeVsDevig ?? eb.ev) * (0.5 + 0.5 * confidenceOf(b).score);
+      return sb - sa || b.probability - a.probability;
+    }
+    return b.probability - a.probability || confidenceOf(b).score - confidenceOf(a).score || a.match.localeCompare(b.match);
+  });
+  return sorted.slice(0, limit);
+}
 const noteFor = (t: number) => NOTES[t] ?? (t <= 3 ? NOTES[2] : t <= 7 ? NOTES[5] : NOTES[10]);
 // Identity of a leg across slips: home|away|label.
 const legKey = (l: DailyLeg) => (l.home + '|' + l.away + '|' + l.label).trim().toLowerCase();
@@ -162,6 +221,10 @@ export function normalizeFilters(raw?: unknown): DailyFilters {
     drawMaxP,
     maxShared,
     ouSide: r.ouSide === 'over' || r.ouSide === 'under' ? r.ouSide : 'all',
+    estMargin: clamp(num(r.estMargin, DEFAULT_EST_MARGIN), 0, 0.15),
+    strictTarget: r.strictTarget !== false,
+    rankMode: r.rankMode === 'value' ? 'value' : 'safe',
+    skipLowSample: r.skipLowSample === true,
     ...(from ? { from, to } : {}),
   };
 }
@@ -189,6 +252,7 @@ function clean(legs: DailyLeg[], f: DailyFilters): DailyLeg[] {
     if (!l || typeof l.probability !== 'number' || !Number.isFinite(l.probability)) continue;
     if (l.probability < lo || l.probability > f.maxP || l.probability >= HARD_MAX_P) continue;
     if (!matchesOuSide(l.group, l.side, f.ouSide)) continue;
+    if (f.skipLowSample && typeof l.sampleSize === 'number' && l.sampleSize < 6) continue;
     if (Number.isFinite(wf) && Number.isFinite(wt)) {
       const k = Date.parse(l.kickoff);
       if (!(k >= wf && k < wt)) continue;
@@ -197,9 +261,18 @@ function clean(legs: DailyLeg[], f: DailyFilters): DailyLeg[] {
     const cur = best.get(key);
     if (!cur || l.probability > cur.probability) best.set(key, l);
   }
-  return Array.from(best.values()).sort(
-    (a, b) => b.probability - a.probability || a.match.localeCompare(b.match) || a.label.localeCompare(b.label),
-  );
+  const margin = f.estMargin ?? DEFAULT_EST_MARGIN;
+  return Array.from(best.values()).sort((a, b) => {
+    if (f.rankMode === 'value') {
+      const ea = evOf(a, margin);
+      const eb = evOf(b, margin);
+      if (ea.real !== eb.real) return ea.real ? -1 : 1;
+      const sa = (ea.edgeVsDevig ?? ea.ev) * (0.5 + 0.5 * confidenceOf(a).score);
+      const sb = (eb.edgeVsDevig ?? eb.ev) * (0.5 + 0.5 * confidenceOf(b).score);
+      return sb - sa || b.probability - a.probability;
+    }
+    return b.probability - a.probability || confidenceOf(b).score - confidenceOf(a).score || a.match.localeCompare(b.match) || a.label.localeCompare(b.label);
+  });
 }
 
 // Same as clean() but for draw legs: the draw range (hard 0.20 to 0.50) instead of the normal range.
@@ -225,49 +298,53 @@ function cleanDraws(legs: DailyLeg[], f: DailyFilters): DailyLeg[] {
   );
 }
 
-function pick(pool: DailyLeg[], target: number, maxLegs: number): DailyLeg[] {
-  const lo = target * 0.85;
-  const hi = target * 1.25;
+function pick(pool: DailyLeg[], target: number, maxLegs: number, estMargin: number, strictTarget: boolean): DailyLeg[] {
+  const lo = strictTarget ? target - 1e-6 : target * 0.85;
+  const hi = strictTarget ? target * 1.35 : target * 1.25;
   const chosen: DailyLeg[] = [];
   let o = 1;
   for (const l of pool) {
     if (o >= target || chosen.length >= maxLegs) break;
     chosen.push(l);
-    o *= 1 / l.probability;
+    o *= bookOddOf(l, estMargin).odd;
   }
   if (o >= lo && o <= hi) return chosen;
   if (o > hi && chosen.length > 0) {
     // last leg overshot: swap it for the unused leg that lands closest to the target
-    const base = o * chosen[chosen.length - 1].probability;
+    const lastOdd = bookOddOf(chosen[chosen.length - 1], estMargin).odd;
+    const base = o / lastOdd;
     let bestLeg: DailyLeg | null = null;
     let bestGap = Infinity;
     for (const c of pool) {
       if (chosen.includes(c)) continue;
-      const gap = Math.abs(base / c.probability - target);
+      const nextOdd = base * bookOddOf(c, estMargin).odd;
+      if (nextOdd < lo || nextOdd > hi) continue;
+      const gap = Math.abs(nextOdd - target);
       if (gap < bestGap) {
         bestGap = gap;
         bestLeg = c;
       }
     }
-    if (bestLeg) {
-      const next = base / bestLeg.probability;
-      if (next >= lo && next <= hi) return [...chosen.slice(0, -1), bestLeg];
-    }
+    if (bestLeg) return [...chosen.slice(0, -1), bestLeg];
   }
   return [];
 }
 
-// About how many legs pick() needs to reach the target: counts the pool highest-probability first (as pick does),
-// then extends past the end of the pool with the pool's average leg. `pool` is already sorted by probability descending.
+// About how many legs pick() needs to reach the target using bookable odds (real quote or estMargin haircut).
 function legsNeeded(pool: DailyLeg[], target: number, f: DailyFilters): number {
+  const margin = f.estMargin ?? DEFAULT_EST_MARGIN;
   const goal = Math.log(target);
-  const avg = pool.length ? pool.reduce((a, l) => a - Math.log(l.probability), 0) / pool.length : -Math.log((f.minP + f.maxP) / 2);
+  const fallbackOdd = Math.max(1.01, (1 / ((f.minP + f.maxP) / 2)) * (1 - margin));
+  const avg = pool.length
+    ? pool.reduce((a, l) => a + Math.log(bookOddOf(l, margin).odd), 0) / pool.length
+    : Math.log(fallbackOdd);
   let sum = 0;
   for (let i = 0; i < pool.length; i++) {
-    sum -= Math.log(pool[i].probability);
+    sum += Math.log(bookOddOf(pool[i], margin).odd);
     if (sum >= goal) return i + 1;
   }
-  return pool.length + Math.max(1, Math.ceil((goal - sum) / (avg > 0 ? avg : 0.2)));
+  const step = avg > 0.005 ? avg : 0.08;
+  return pool.length + Math.max(1, Math.ceil((goal - sum) / step));
 }
 
 // Local calendar date of a kickoff ('' when the kickoff cannot be read). Runs in the browser, so it is the user's own date.
@@ -292,25 +369,39 @@ function allowedPool(pool: DailyLeg[], used: Set<string>, maxShared: number): Da
 // restricted = earlier slips removed legs from this pool, so a failure may be down to a lack of unused legs.
 function slipFor(pool: DailyLeg[], target: number, f: DailyFilters, day?: string, custom?: boolean, restricted?: boolean): DailySlip {
   const cap = custom ? (f.customMaxLegs ?? f.maxLegs) : f.maxLegs;
-  const chosen = pick(pool, target, cap);
+  const margin = f.estMargin ?? DEFAULT_EST_MARGIN;
+  const strict = f.strictTarget !== false;
+  const chosen = pick(pool, target, cap, margin, strict);
   const tag = { ...(day !== undefined ? { day } : {}), ...(custom ? { custom: true } : {}) };
   if (chosen.length === 0) {
     const n = pool.length;
     const m = legsNeeded(pool, target, f);
     const unused = restricted && n < m ? `Not enough unused legs (found ${n}, need about ${m}).` : '';
-    let note = unused ? `${NONE}. ${unused}` : NONE;
+    let note = unused ? `${NONE}. ${unused}` : n < m ? `${NONE}. Need about ${m} legs at ~${Math.round(margin * 100)}% bookie margin (found ${n}).` : NONE;
     if (custom) {
       note = 'No qualifying combination. ' + (unused || (n < m
-        ? `Not enough qualifying legs (found ${n}, need about ${m}).`
+        ? `Not enough qualifying legs (found ${n}, need about ${m} at bookable odds).`
         : cap < m
-          ? `Max legs is too low (limit ${cap}, need about ${m}).`
-          : 'No mix of legs lands within -15% to +25% of the target.'));
+          ? `Max legs is too low (limit ${cap}, need about ${m} at bookable odds).`
+          : strict
+            ? 'No mix of legs lands between 100% and 135% of the target.'
+            : 'No mix of legs lands within -15% to +25% of the target.'));
     }
-    return { target, legs: [], odds: 0, probability: 0, note, ...tag };
+    return { target, legs: [], odds: 0, bookOdds: 0, pricedCount: 0, probability: 0, note, ...tag };
   }
   const ts = chosen.map((l) => Date.parse(l.kickoff)).filter((x) => Number.isFinite(x));
   const range = ts.length ? { from: new Date(Math.min(...ts)).toISOString(), to: new Date(Math.max(...ts)).toISOString() } : {};
-  return { target, legs: chosen, odds: r2(oddsOf(chosen)), probability: r4(probOf(chosen)), note: noteFor(target), ...range, ...tag };
+  return {
+    target,
+    legs: chosen,
+    odds: r2(oddsOf(chosen)),
+    bookOdds: r2(bookOddsOf(chosen, margin)),
+    pricedCount: pricedCountOf(chosen),
+    probability: r4(probOf(chosen)),
+    note: noteFor(target),
+    ...range,
+    ...tag,
+  };
 }
 
 export function buildSlips(legs: DailyLeg[], filters?: DailyFilters): DailySlip[] {

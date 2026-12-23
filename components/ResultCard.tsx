@@ -132,13 +132,13 @@ export default function ResultCard({ analysis: a, threshold, onRerun }: { analys
   useEffect(() => {
     let active = true;
     setLivePrice(null);
-    const req = { home: a.query.home, away: a.query.away, market: a.query.market, side: a.query.side, line: a.query.line };
+    const req = { home: a.query.home, away: a.query.away, competitionId: a.query.competitionId, market: a.query.market, side: a.query.side, line: a.query.line };
     void fetchPrices([req]).then((map) => {
       if (!active) return;
       setLivePrice(map[priceKey(req)] ?? null);
     });
     return () => { active = false; };
-  }, [a.query.home, a.query.away, a.query.market, a.query.side, a.query.line]);
+  }, [a.query.home, a.query.away, a.query.competitionId, a.query.market, a.query.side, a.query.line]);
 
   return (
     <div>

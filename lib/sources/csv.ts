@@ -3,6 +3,8 @@ import { getOrSet } from '@/lib/cache';
 import { allCompetitions } from '@/lib/registry';
 import { fitStrengths } from '@/lib/models/strengths';
 import type { FitResult, MatchRow } from '@/lib/models/strengths';
+import { fitCalibrationTemp } from '@/lib/models/calibration';
+import type { CalibrationRow } from '@/lib/models/calibration';
 
 type Row = Record<string, string>;
 type Avg = MatchData['leagueAvg'];
@@ -95,29 +97,34 @@ function statsFor(rows: Row[], team: string): TeamStats | null {
   const name = names.find((x) => key(x) === key(team)) ?? names.find((x) => sameTeam(x, team));
   if (!name) return null;
   const hasHT = 'HTHG' in rows[0] && 'HTAG' in rows[0];
-  const t = { games: 0, gf: 0, ga: 0, fhGf: 0, fhGa: 0, cf: 0, ca: 0, cards: 0, shots: 0, fouls: 0, zz: 0 };
+  const now = Date.now();
+  const t = { games: 0, wSum: 0, gf: 0, ga: 0, fhGf: 0, fhGa: 0, cf: 0, ca: 0, cards: 0, shots: 0, fouls: 0, zz: 0 };
   for (const r of rows) {
     const home = r.HomeTeam === name;
     if (!home && r.AwayTeam !== name) continue;
     const [a, b] = home ? ['H', 'A'] : ['A', 'H']; // own side, opposing side
+    const dt = dayMs(r.Date);
+    const w = dt !== null ? Math.max(0.15, Math.exp((-Math.max(0, (now - dt) / DAY) * Math.LN2) / 75)) : 1;
     t.games++;
-    t.gf += num(r, `FT${a}G`);
-    t.ga += num(r, `FT${b}G`);
-    t.fhGf += num(r, `HT${a}G`);
-    t.fhGa += num(r, `HT${b}G`);
-    t.cf += num(r, `${a}C`);
-    t.ca += num(r, `${b}C`);
-    t.cards += num(r, `${a}Y`) + num(r, `${a}R`);
-    t.shots += num(r, `${a}S`);
-    t.fouls += num(r, `${a}F`);
-    if (hasHT && num(r, 'HTHG') === 0 && num(r, 'HTAG') === 0) t.zz++;
+    t.wSum += w;
+    t.gf += w * num(r, `FT${a}G`);
+    t.ga += w * num(r, `FT${b}G`);
+    t.fhGf += w * num(r, `HT${a}G`);
+    t.fhGa += w * num(r, `HT${b}G`);
+    t.cf += w * num(r, `${a}C`);
+    t.ca += w * num(r, `${b}C`);
+    t.cards += w * (num(r, `${a}Y`) + num(r, `${a}R`));
+    t.shots += w * num(r, `${a}S`);
+    t.fouls += w * num(r, `${a}F`);
+    if (hasHT && num(r, 'HTHG') === 0 && num(r, 'HTAG') === 0) t.zz += w;
   }
   const g = t.games;
-  if (!g) return null;
+  const ws = t.wSum;
+  if (!g || !(ws > 0)) return null;
   return {
-    name, games: g, gf: t.gf / g, ga: t.ga / g, fhGf: t.fhGf / g, fhGa: t.fhGa / g,
-    cornersFor: t.cf / g, cornersAgainst: t.ca / g, cardsFor: t.cards / g, shotsFor: t.shots / g,
-    foulsFor: t.fouls / g, htZeroZeroRate: t.zz / g, goalMinutes: [],
+    name, games: g, gf: t.gf / ws, ga: t.ga / ws, fhGf: t.fhGf / ws, fhGa: t.fhGa / ws,
+    cornersFor: t.cf / ws, cornersAgainst: t.ca / ws, cardsFor: t.cards / ws, shotsFor: t.shots / ws,
+    foulsFor: t.fouls / ws, htZeroZeroRate: t.zz / ws, goalMinutes: [],
   };
 }
 
@@ -202,29 +209,101 @@ function dayMs(s: string | undefined): number | null {
   return c.getUTCFullYear() === y && c.getUTCMonth() === mo - 1 && c.getUTCDate() === d ? t : null;
 }
 
-function matchRows(rows: Row[], seasonW: number, now: number): MatchRow[] {
-  const out: MatchRow[] = [];
+interface RawMatch extends MatchRow, CalibrationRow {
+  hs?: number;
+  as?: number;
+  hst?: number;
+  ast?: number;
+}
+
+const CLOSING_TRIPLES: [string, string, string][] = [
+  ['PSCH', 'PSCD', 'PSCA'],       // Pinnacle closing (sharpest market)
+  ['B365CH', 'B365CD', 'B365CA'], // Bet365 closing
+  ['AvgCH', 'AvgCD', 'AvgCA'],    // Market average closing
+];
+
+function closingTriple(r: Row): { closeH?: number; closeD?: number; closeA?: number } {
+  for (const [kh, kd, ka] of CLOSING_TRIPLES) {
+    const h = numOrUndef(r[kh]);
+    const d = numOrUndef(r[kd]);
+    const a = numOrUndef(r[ka]);
+    if (h !== undefined && d !== undefined && a !== undefined && h >= 1.02 && d >= 1.02 && a >= 1.02) {
+      return { closeH: h, closeD: d, closeA: a };
+    }
+  }
+  return {};
+}
+
+function matchRows(rows: Row[], seasonW: number, now: number): RawMatch[] {
+  const out: RawMatch[] = [];
   for (const r of rows) {
     const date = dayMs(r.Date), home = (r.HomeTeam || '').trim(), away = (r.AwayTeam || '').trim();
-    const hs = (r.FTHG ?? '').trim(), as2 = (r.FTAG ?? '').trim();
-    if (date === null || !home || !away || !hs || !as2) continue;
-    const hg = Number(hs), ag = Number(as2);
+    const hsStr = (r.FTHG ?? '').trim(), asStr = (r.FTAG ?? '').trim();
+    if (date === null || !home || !away || !hsStr || !asStr) continue;
+    const hg = Number(hsStr), ag = Number(asStr);
     if (!isFinite(hg) || !isFinite(ag)) continue;
     const age = Math.max(0, (now - date) / DAY);
-    out.push({ date, home, away, hg, ag, w: seasonW * Math.max(0.05, Math.exp((-age * Math.LN2) / 90)) });
+    const w = seasonW * Math.max(0.05, Math.exp((-age * Math.LN2) / 75)); // 75-day half-life recency decay
+    const hs = numOrUndef(r.HS);
+    const as2 = numOrUndef(r.AS);
+    const hst = numOrUndef(r.HST);
+    const ast = numOrUndef(r.AST);
+    out.push({ date, home, away, hg, ag, w, hs, as: as2, hst, ast, ...closingTriple(r) });
   }
   return out;
+}
+
+// Blend raw goals with a league-calibrated shot-quality proxy (xG-lite from shots on target & off target)
+// so noisy finishing streaks don't distort attack/defence strength ratings.
+function blendShotQuality(raw: RawMatch[]): { rows: MatchRow[]; xgUsed: boolean } {
+  let wG = 0, wSot = 0, wOff = 0, shotCount = 0;
+  for (const r of raw) {
+    if (r.hst === undefined || r.ast === undefined) continue;
+    const hOff = r.hs !== undefined ? Math.max(0, r.hs - r.hst) : 0;
+    const aOff = r.as !== undefined ? Math.max(0, r.as - r.ast) : 0;
+    wG += r.w * (r.hg + r.ag);
+    wSot += r.w * (r.hst + r.ast);
+    wOff += r.w * (hOff + aOff);
+    shotCount++;
+  }
+  if (shotCount < 30 || !(wSot > 0) || !(wG > 0)) {
+    return { rows: raw, xgUsed: false };
+  }
+  // Allocate ~78% of goals to shots on target and ~22% to total shot volume (blocks/deflections/rebounds proxy),
+  // calibrated directly to this league's exact weighted goal total.
+  const hasOff = wOff > 0;
+  const sotRate = (hasOff ? 0.78 : 1.0) * (wG / wSot);
+  const offRate = hasOff ? 0.22 * (wG / wOff) : 0;
+  const rows: MatchRow[] = raw.map((r) => {
+    if (r.hst === undefined || r.ast === undefined) return r;
+    const hOff = r.hs !== undefined ? Math.max(0, r.hs - r.hst) : 0;
+    const aOff = r.as !== undefined ? Math.max(0, r.as - r.ast) : 0;
+    const xgH = r.hst * sotRate + hOff * offRate;
+    const xgA = r.ast * sotRate + aOff * offRate;
+    return {
+      date: r.date,
+      home: r.home,
+      away: r.away,
+      hg: 0.65 * r.hg + 0.35 * xgH,
+      ag: 0.65 * r.ag + 0.35 * xgA,
+      w: r.w,
+    };
+  });
+  return { rows, xgUsed: true };
 }
 
 export async function loadFit(competition: Competition): Promise<FitResult | null> {
   if (!competition.csvPath) return null;
   try {
-    return await getOrSet<FitResult>('fit:' + competition.id, SIX_HOURS, async () => {
+    return await getOrSet<FitResult>('fit2:' + competition.id, SIX_HOURS, async () => {
       const { cur, prior } = await load(competition);
       const now = Date.now();
-      const fit = fitStrengths(matchRows(cur, 1, now).concat(matchRows(prior, 0.5, now)));
+      const raw = matchRows(cur, 1, now).concat(matchRows(prior, 0.5, now));
+      const { rows, xgUsed } = blendShotQuality(raw);
+      const fit = fitStrengths(rows);
       if (!fit) throw new Error('NO_FIT'); // thrown so a miss is never cached
-      return fit;
+      const calibTemp = fitCalibrationTemp(fit, raw);
+      return { ...fit, calibTemp, xgUsed };
     });
   } catch {
     return null;
@@ -242,7 +321,14 @@ export async function loadStrengths(competition: Competition, home: string, away
   const h = find(home), a = find(away);
   if (h === undefined || a === undefined || h === a) return null;
   const side = (t: string) => ({ att: fit.att.get(t) ?? 1, def: fit.def.get(t) ?? 1, n: fit.n.get(t) ?? 0 });
-  return { home: side(h), away: side(a), homeAdv: fit.homeAdv, mu: fit.mu };
+  return {
+    home: side(h),
+    away: side(a),
+    homeAdv: fit.homeAdv,
+    mu: fit.mu,
+    ...(fit.calibTemp !== undefined ? { calibTemp: fit.calibTemp } : {}),
+    ...(fit.xgUsed !== undefined ? { xgUsed: fit.xgUsed } : {}),
+  };
 }
 
 // ---- matches panel: H2H record + streaks for the fixture and each team's form (display only) ----

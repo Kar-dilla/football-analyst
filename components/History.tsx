@@ -4,7 +4,7 @@ import { useState } from 'react';
 import type { Pick } from '@/lib/types';
 import { useApp } from '@/components/AppProvider';
 import { betLabel } from '@/lib/label';
-import { pnlOfPick, stakeOf } from '@/lib/stats';
+import { clvOfPick, pnlOfPick, stakeOf } from '@/lib/stats';
 import { EmptyState, Field, Segmented } from '@/components/ui';
 
 type Filter = 'all' | 'won' | 'lost' | 'void';
@@ -24,27 +24,33 @@ function HistoryEditor({ pick, onSave, onReopen, onDelete }: {
   onDelete: () => void;
 }) {
   const [odds, setOdds] = useState(pick.odds !== undefined ? String(pick.odds) : '');
+  const [closingOdds, setClosingOdds] = useState(pick.closingOdds !== undefined ? String(pick.closingOdds) : '');
   const [stake, setStake] = useState(pick.stake !== undefined ? String(pick.stake) : String(stakeOf(pick)));
   const save = () => {
     const o = parseFloat(odds);
+    const c = parseFloat(closingOdds);
     const s = parseFloat(stake);
     const patch: Partial<Pick> = {};
     if (Number.isFinite(o) && o >= 1.01) patch.odds = Math.round(o * 100) / 100;
+    if (Number.isFinite(c) && c >= 1.01) patch.closingOdds = Math.round(c * 100) / 100;
     if (Number.isFinite(s) && s > 0) patch.stake = Math.round(s * 100) / 100;
     if (Object.keys(patch).length > 0) onSave(patch);
   };
   return (
     <div className="stack" style={{ padding: '8px 4px 12px' }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(92px, 1fr))', gap: 10 }}>
         <Field label="Odds taken">
           <input className="input" type="number" inputMode="decimal" step="0.01" min="1.01" placeholder="e.g. 1.85" value={odds} onChange={(e) => setOdds(e.target.value)} />
+        </Field>
+        <Field label="Closing odds">
+          <input className="input" type="number" inputMode="decimal" step="0.01" min="1.01" placeholder="Optional" value={closingOdds} onChange={(e) => setClosingOdds(e.target.value)} />
         </Field>
         <Field label="Stake (units)">
           <input className="input" type="number" inputMode="decimal" step="0.1" min="0.01" placeholder="1.0" value={stake} onChange={(e) => setStake(e.target.value)} />
         </Field>
       </div>
       <div className="row">
-        <button type="button" className="btn secondary sm" onClick={save}>Save odds/stake</button>
+        <button type="button" className="btn secondary sm" onClick={save}>Save</button>
         <button type="button" className="btn ghost sm" onClick={onReopen}>Reopen</button>
         <button type="button" className="btn ghost sm" onClick={onDelete}>Delete</button>
       </div>
@@ -95,6 +101,7 @@ export default function History({ picks }: { picks: Pick[]; onChange?: () => voi
         {rows.slice(0, shown).map((p) => {
           const a = p.analysis;
           const pnl = pnlOfPick(p);
+          const clv = clvOfPick(p);
           return (
             <div key={p.id}>
               <button type="button" className="card flat" style={ROW} aria-expanded={openId === p.id} onClick={() => setOpenId(openId === p.id ? '' : p.id)}>
@@ -109,9 +116,18 @@ export default function History({ picks }: { picks: Pick[]; onChange?: () => voi
                     <span className="num">{pct(a.probability)}</span>
                     {p.odds !== undefined && <span className="num">@ {p.odds.toFixed(2)}</span>}
                   </span>
-                  {pnl !== null && (
-                    <span className="num label" style={{ fontWeight: 700, color: pnl > 0 ? 'var(--ok)' : pnl < 0 ? 'var(--bad)' : undefined }}>
-                      {signed(pnl)}
+                  {(pnl !== null || clv !== null) && (
+                    <span className="row" style={{ gap: 8 }}>
+                      {pnl !== null && (
+                        <span className="num label" style={{ fontWeight: 700, color: pnl > 0 ? 'var(--ok)' : pnl < 0 ? 'var(--bad)' : undefined }}>
+                          {signed(pnl)}
+                        </span>
+                      )}
+                      {clv !== null && (
+                        <span className="num label" style={{ color: clv > 0 ? 'var(--ok)' : clv < 0 ? 'var(--bad)' : 'var(--muted)' }}>
+                          CLV {clv >= 0 ? '+' : '−'}{Math.abs(clv * 100).toFixed(1)}%
+                        </span>
+                      )}
                     </span>
                   )}
                 </span>

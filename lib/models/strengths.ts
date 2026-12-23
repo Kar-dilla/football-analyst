@@ -3,10 +3,11 @@ export interface MatchRow { date: number; home: string; away: string; hg: number
 export interface FitResult {
   att: Map<string, number>; def: Map<string, number>; n: Map<string, number>;
   homeAdv: number; mu: number;
+  calibTemp?: number; xgUsed?: boolean;
 }
 
 const SWEEPS = 25;
-const PSEUDO = 6; // pseudo-games of shrinkage toward 1 (average)
+const PSEUDO = 8; // pseudo-games of shrinkage toward 1 (average)
 
 type Ent = { opp: number; w: number; gf: number; ga: number; home: boolean };
 

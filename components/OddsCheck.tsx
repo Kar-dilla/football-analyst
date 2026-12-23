@@ -35,6 +35,7 @@ export default function OddsCheck({
         <div className="label">
           Best <span className="num" style={{ fontWeight: 700, color: 'var(--text)' }}>{live.odd.toFixed(2)}</span> at {live.book || 'bookmaker'}
           {live.median && live.books && live.books >= 2 ? ` · median ${live.median.toFixed(2)} (${live.books} books)` : ''}
+          {live.devigOdd ? ` · no-vig ${live.devigOdd.toFixed(2)}${live.marginPct ? ` (${live.marginPct.toFixed(1)}% margin)` : ''}` : ''}
         </div>
       )}
       <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>

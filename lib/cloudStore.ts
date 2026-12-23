@@ -176,6 +176,9 @@ export async function loadCloudPicks(uid: string): Promise<Pick[]> {
         threshold: typeof data.threshold === 'number' ? data.threshold : 0.85,
         usedGapFill: Boolean(data.usedGapFill),
         ...(typeof data.odds === 'number' ? { odds: data.odds } : {}),
+        ...(typeof data.closingOdds === 'number' ? { closingOdds: data.closingOdds } : {}),
+        ...(typeof data.stake === 'number' ? { stake: data.stake } : {}),
+        ...(typeof data.fairOdds === 'number' ? { fairOdds: data.fairOdds } : {}),
         ...(data.result === 'won' || data.result === 'lost' || data.result === 'void'
           ? { result: data.result }
           : {}),
@@ -202,6 +205,12 @@ function pickDocPayload(uid: string, pick: Pick, pickId: string) {
   };
   const odds = clampNum(pick.odds, 1.01, 1000);
   if (odds !== undefined) payload.odds = odds;
+  const closingOdds = clampNum(pick.closingOdds, 1.01, 1000);
+  if (closingOdds !== undefined) payload.closingOdds = closingOdds;
+  const stake = clampNum(pick.stake, 0.01, 1_000_000);
+  if (stake !== undefined) payload.stake = stake;
+  const fairOdds = clampNum(pick.fairOdds, 1.01, 1000);
+  if (fairOdds !== undefined) payload.fairOdds = fairOdds;
   if (pick.result === 'won' || pick.result === 'lost' || pick.result === 'void') {
     payload.result = pick.result;
   }
@@ -232,6 +241,18 @@ export async function updateCloudPick(uid: string, pickIdRaw: string, patch: Par
   if ('odds' in patch) {
     const o = clampNum(patch.odds, 1.01, 1000);
     out.odds = o !== undefined ? o : deleteField();
+  }
+  if ('closingOdds' in patch) {
+    const c = clampNum(patch.closingOdds, 1.01, 1000);
+    out.closingOdds = c !== undefined ? c : deleteField();
+  }
+  if ('stake' in patch) {
+    const s = clampNum(patch.stake, 0.01, 1_000_000);
+    out.stake = s !== undefined ? s : deleteField();
+  }
+  if ('fairOdds' in patch) {
+    const f = clampNum(patch.fairOdds, 1.01, 1000);
+    out.fairOdds = f !== undefined ? f : deleteField();
   }
   if ('result' in patch) {
     if (patch.result === 'won' || patch.result === 'lost' || patch.result === 'void') {

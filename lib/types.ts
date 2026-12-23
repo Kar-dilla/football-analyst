@@ -46,7 +46,7 @@ export interface MatchData {
   table?: { homePos: number; awayPos: number; size: number };
   news: string[]; gap?: GapFacts;
   missing: string[];          // what could not be found
-  strengths?: { home: { att: number; def: number; n: number }; away: { att: number; def: number; n: number }; homeAdv: number; mu: number };   // att/def are multipliers vs the league average (1 = average; def above 1 means concedes more); n = effective weighted games; homeAdv = home goals / away goals for an average pair; mu = league mean goals per team per match
+  strengths?: { home: { att: number; def: number; n: number }; away: { att: number; def: number; n: number }; homeAdv: number; mu: number; calibTemp?: number; xgUsed?: boolean };   // att/def are multipliers vs the league average (1 = average; def above 1 means concedes more); n = effective weighted games; homeAdv = home goals / away goals for an average pair; mu = league mean goals per team per match
 }
 
 export interface LadderRow { line: number; over: number; under: number }
@@ -77,7 +77,7 @@ export interface Analysis {
 
 export interface Pick {
   id: string; analysis: Analysis; threshold: number;
-  usedGapFill: boolean; odds?: number; stake?: number; fairOdds?: number; result?: 'won'|'lost'|'void';
+  usedGapFill: boolean; odds?: number; stake?: number; fairOdds?: number; closingOdds?: number; result?: 'won'|'lost'|'void';
   settledAt?: string;
   live?: { minute: number; homeGoals: number; awayGoals: number; homeReds: number; awayReds: number; label: string; group: string; fairOdds: number; pressureHome?: number; pressureWeight?: number; stats?: { home: { shots: number | null; shotsOnTarget: number | null; corners: number | null; possession: number | null }; away: { shots: number | null; shotsOnTarget: number | null; corners: number | null; possession: number | null } }; modelVersion: string };   // pressureHome is the home share of pressure from 0 to 100
 }

@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { allCompetitions } from '@/lib/registry';
 import { espnSlug } from '@/lib/espnSlug';
-import { ALL_MARKETS, HARD_DRAW_MAX, HARD_DRAW_MIN, HARD_MAX_P, HARD_MIN_P, MAX_LEGS_LIMIT, MAX_WINDOW_MS, OU_MARKETS, buildDrawSlips, buildSlips, matchesOuSide, normalizeFilters, windowOffsets } from '@/lib/dailySlips';
-import type { DailyFilters, DailyLeg, DailySlip, OuSide } from '@/lib/dailySlips';
+import { ALL_MARKETS, DEFAULT_EST_MARGIN, HARD_DRAW_MAX, HARD_DRAW_MIN, HARD_MAX_P, HARD_MIN_P, MAX_LEGS_LIMIT, MAX_WINDOW_MS, OU_MARKETS, bookOddOf, buildDrawSlips, buildSlips, confidenceOf, evOf, matchesOuSide, normalizeFilters, topSinglesOf, windowOffsets } from '@/lib/dailySlips';
+import type { DailyFilters, DailyLeg, DailySlip, OuSide, RankMode } from '@/lib/dailySlips';
 import type { SlipLeg } from '@/lib/slip';
 import { useApp } from '@/components/AppProvider';
 import { apiFetch } from '@/lib/apiFetch';
@@ -18,14 +18,14 @@ import { EmptyState, Notice, Stat } from '@/components/ui';
 interface Scan { slips: DailySlip[]; legs: number; games: number; builtAt: number; filters: DailyFilters; drawSlips: DailySlip[]; draws: number; scanned: DailyFilters }
 interface Days { today: boolean; tomorrow: boolean; range: 0 | 3 | 7 }
 // Form values as typed (percent for probabilities). from/to = datetime-local values (local time). shared = max legs shared between slips.
-interface Form { minP: string; maxP: string; maxLegs: string; minOdds: string; target: string; onlyTarget: boolean; mix: boolean; markets: string[]; ouSide: OuSide; allLeagues: boolean; leagues: string[]; days: Days; full: boolean; from: string; to: string; draws: boolean; drawMin: string; drawMax: string; shared: string }
+interface Form { minP: string; maxP: string; maxLegs: string; minOdds: string; target: string; onlyTarget: boolean; strictTarget: boolean; estMargin: string; rankMode: RankMode; skipLowSample: boolean; mix: boolean; markets: string[]; ouSide: OuSide; allLeagues: boolean; leagues: string[]; days: Days; full: boolean; from: string; to: string; draws: boolean; drawMin: string; drawMax: string; shared: string }
 // What is kept: the last scan, the games it collected (games = normal legs, drawGames = draw legs) and the filter form.
 interface Store { builtAt: number; scan: Scan | null; games: DailyLeg[]; drawGames: DailyLeg[]; form: Form }
 // Module-level so everything survives switching tabs; it is also saved to localStorage (see lib/slipStore.ts) so it survives a reload.
 let cache: Store | null = null;
 
 // markets: ALL_MARKETS already includes handicap, fhdc and shdc, so they are on by default and on Reset.
-const FORM0: Form = { minP: '80', maxP: '88', maxLegs: '20', minOdds: '1.10', target: '', onlyTarget: false, mix: false, markets: ALL_MARKETS, ouSide: 'all', allLeagues: true, leagues: [], days: { today: true, tomorrow: false, range: 0 }, full: false, from: '', to: '', draws: false, drawMin: '25', drawMax: '45', shared: '0' };
+const FORM0: Form = { minP: '80', maxP: '88', maxLegs: '20', minOdds: '1.10', target: '', onlyTarget: false, strictTarget: true, estMargin: String(Math.round(DEFAULT_EST_MARGIN * 100)), rankMode: 'safe', skipLowSample: false, mix: false, markets: ALL_MARKETS, ouSide: 'all', allLeagues: true, leagues: [], days: { today: true, tomorrow: false, range: 0 }, full: false, from: '', to: '', draws: false, drawMin: '25', drawMax: '45', shared: '0' };
 const OTHER_MARKETS: string[] = ALL_MARKETS.filter((m) => !OU_MARKETS.includes(m));
 const MARKET_LABELS: Record<string, string> = {
   goals: 'Goals', btts: 'BTTS', result: 'Result', doublechance: 'Double chance',
@@ -50,12 +50,13 @@ function mergeForm(raw: unknown): Form {
   const base = FORM0 as unknown as Record<string, unknown>;
   const out: Record<string, unknown> = { ...base };
   for (const k of Object.keys(base)) {
-    if (k === 'days' || k === 'ouSide') continue;
+    if (k === 'days' || k === 'ouSide' || k === 'rankMode') continue;
     const a = r[k];
     const b = base[k];
     if (Array.isArray(b) ? Array.isArray(a) && a.every((x) => typeof x === 'string') : typeof a === typeof b) out[k] = a;
   }
   out.ouSide = r.ouSide === 'over' || r.ouSide === 'under' ? r.ouSide : 'all';
+  out.rankMode = r.rankMode === 'value' ? 'value' : 'safe';
   const d = r.days as Partial<Days> | undefined;
   if (d && typeof d === 'object') out.days = { today: d.today === true, tomorrow: d.tomorrow === true, range: d.range === 3 || d.range === 7 ? d.range : 0 };
   return out as unknown as Form;
@@ -143,6 +144,9 @@ export default function DailySlips() {
   const [msg, setMsg] = useState('');
   const [form, setForm] = useState<Form>(cache?.form ?? FORM0);
   const [prices, setPrices] = useState<Record<string, Price | null>>({});
+  const [manualOdds, setManualOdds] = useState<Record<string, number>>({});
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [editVal, setEditVal] = useState('');
   const [pricing, setPricing] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const cancelled = useRef(false);
@@ -198,11 +202,47 @@ export default function DailySlips() {
       leagues: form.allLeagues ? [] : form.leagues, dayOffsets: offsets,
       maxLegs: form.maxLegs.trim() === '' || form.maxLegs.trim() === FORM0.maxLegs ? undefined : num(form.maxLegs),
       minLegOdds: num(form.minOdds), fullStatsOnly: form.full,
-      targetOdds: tv, onlyTarget: form.onlyTarget, mixDays: form.mix,
+      targetOdds: tv, onlyTarget: form.onlyTarget, strictTarget: form.strictTarget,
+      estMargin: Number.isFinite(num(form.estMargin)) ? num(form.estMargin) / 100 : DEFAULT_EST_MARGIN,
+      rankMode: form.rankMode, skipLowSample: form.skipLowSample,
+      mixDays: form.mix,
       includeDraws: form.draws, drawMinP: num(form.drawMin) / 100, drawMaxP: num(form.drawMax) / 100,
       maxShared: num(form.shared),
       from: win?.from, to: win?.to,
     });
+
+  const attachBookOdds = (ls: DailyLeg[], priceMap: Record<string, Price | null>, overrides: Record<string, number>): DailyLeg[] =>
+    ls.map((l) => {
+      const k = priceKey(l);
+      const ov = overrides[k];
+      const pr = priceMap[k];
+      const devigOdd = pr && typeof pr.devigOdd === 'number' && pr.devigOdd > 1 ? pr.devigOdd : undefined;
+      if (typeof ov === 'number' && Number.isFinite(ov) && ov >= 1.02 && ov <= 100) {
+        return { ...l, bookOdds: ov, bookName: 'Manual', devigOdd };
+      }
+      if (pr && pr.odd >= 1.02 && pr.odd <= 100) {
+        return { ...l, bookOdds: pr.odd, bookName: pr.book, devigOdd };
+      }
+      return { ...l, bookOdds: undefined, bookName: undefined, devigOdd: undefined };
+    });
+
+  function switchRankMode(mode: RankMode) {
+    set({ rankMode: mode });
+    if (scan && saved.legs.length > 0) {
+      const nextFilters: DailyFilters = { ...scan.filters, rankMode: mode };
+      const updatedLegs = attachBookOdds(saved.legs, prices, manualOdds);
+      const rebuilt: Scan = { ...scan, slips: buildSlips(updatedLegs, nextFilters), filters: nextFilters };
+      saveStored(DAILY_KEY, remember({ scan: rebuilt, games: updatedLegs }));
+      setScan(rebuilt);
+    }
+  }
+
+  function addSingle(l: DailyLeg) {
+    const add = app.addLeg;
+    if (typeof add !== 'function') { setMsg('Could not add: the slip helper was not found.'); return; }
+    add({ id: `daily-${l.competitionId}-${l.home}-${l.away}-${l.label}`, match: l.match, label: l.label, probability: l.probability } as SlipLeg);
+    setMsg(`Added ${l.label} (${l.match}) to your slip.`);
+  }
 
   // Checks the form and returns the filters for a scan or a rebuild; null (with a message) when something is wrong.
   function prepare() {
@@ -284,14 +324,15 @@ export default function DailySlips() {
     }
     setProgress(null);
     if (cancelled.current) { setMsg('Scan cancelled. Showing the previous result.'); return; }
-    const legs = Array.from(merged.values());
+    const legs = attachBookOdds(Array.from(merged.values()), prices, manualOdds);
     const drawLegs = Array.from(mergedD.values());
     const next: Scan = { slips: buildSlips(legs, f), legs: legs.length, games, builtAt: Date.now(), filters: f, drawSlips: f.includeDraws ? buildDrawSlips(drawLegs, f) : [], draws: drawLegs.length, scanned: f };
     saveStored(DAILY_KEY, remember({ builtAt: next.builtAt, scan: next, games: legs, drawGames: drawLegs }));
     setScan(next);
     setSaved({ legs, draws: drawLegs });
     if (failedLeagues > 0) setMsg(`Finished scan (${failedLeagues} league request${failedLeagues === 1 ? '' : 's'} skipped or timed out).`);
-    void loadPrices(next.slips.flatMap((s) => s.legs));
+    // Fetch live odds for up to top 20 shortlisted legs (protects API-Football's 100/day free quota) and rebuild against real prices if found.
+    void loadPrices(legs.slice(0, 20), next, legs, f);
   }
 
   // Builds the slips again from the saved games with the current filters. No network call.
@@ -319,16 +360,50 @@ export default function DailySlips() {
       const oddsOk = f.minLegOdds <= was.minLegOdds || (l.probability > 0 && 1 / l.probability >= f.minLegOdds - 1e-9);
       return marketOk && sideOk && leagueOk && oddsOk;
     };
-    const filteredLegs = saved.legs.filter(keep);
+    const filteredLegs = attachBookOdds(saved.legs.filter(keep), prices, manualOdds);
     const next: Scan = { ...scan, slips: buildSlips(filteredLegs, f), legs: filteredLegs.length, filters: f, drawSlips: f.includeDraws ? buildDrawSlips(saved.draws, f) : [] };
-    saveStored(DAILY_KEY, remember({ scan: next }));
+    saveStored(DAILY_KEY, remember({ scan: next, games: attachBookOdds(saved.legs, prices, manualOdds) }));
     setScan(next);
     setMsg(`Rebuilt from ${filteredLegs.length} matching saved ${filteredLegs.length === 1 ? 'leg' : 'legs'}.`);
   }
 
-  async function loadPrices(legs: DailyLeg[]) {
+  async function loadPrices(shortlist: DailyLeg[], baseScan: Scan, allLegs: DailyLeg[], f: DailyFilters) {
+    if (shortlist.length === 0) return;
     setPricing(true);
-    try { const p = await fetchPrices(legs); setPrices((o) => ({ ...o, ...p })); } finally { setPricing(false); }
+    try {
+      const p = await fetchPrices(shortlist);
+      const gotReal = Object.values(p).some((v) => !!v && v.odd >= 1.02);
+      if (!gotReal) return;
+      const mergedPrices = { ...prices, ...p };
+      setPrices(mergedPrices);
+      const updatedLegs = attachBookOdds(allLegs, mergedPrices, manualOdds);
+      const rebuilt: Scan = { ...baseScan, slips: buildSlips(updatedLegs, f), legs: updatedLegs.length, filters: f };
+      saveStored(DAILY_KEY, remember({ scan: rebuilt, games: updatedLegs }));
+      setSaved((s) => ({ ...s, legs: updatedLegs }));
+      setScan(rebuilt);
+    } finally {
+      setPricing(false);
+    }
+  }
+
+  function applyManualOdd(leg: DailyLeg, raw: string) {
+    const k = priceKey(leg);
+    const v = Number(raw);
+    const nextOverrides = { ...manualOdds };
+    if (raw.trim() === '' || !Number.isFinite(v) || v < 1.02 || v > 100) {
+      delete nextOverrides[k];
+    } else {
+      nextOverrides[k] = Math.round(v * 100) / 100;
+    }
+    setManualOdds(nextOverrides);
+    setEditingKey(null);
+    if (scan) {
+      const updatedLegs = attachBookOdds(saved.legs, prices, nextOverrides);
+      const rebuilt: Scan = { ...scan, slips: buildSlips(updatedLegs, scan.filters) };
+      saveStored(DAILY_KEY, remember({ scan: rebuilt, games: updatedLegs }));
+      setSaved((s) => ({ ...s, legs: updatedLegs }));
+      setScan(rebuilt);
+    }
   }
 
   function cancel() {
@@ -376,11 +451,11 @@ export default function DailySlips() {
       <details className="acc">
         <summary>
           <span>Filters</span>
-          <span className="label" style={{ fontWeight: 600, marginLeft: 'auto', marginRight: 8 }}>{form.minP}–{form.maxP}% · {whenSummary} · {marketSummary}</span>
+          <span className="label" style={{ fontWeight: 600, marginLeft: 'auto', marginRight: 8 }}>{marketSummary} · {whenSummary} · {form.minP}–{form.maxP}%</span>
         </summary>
         <div className="acc-body stack" style={{ gap: 14 }}>
           <div className="stack" style={{ gap: 6 }}>
-            <div style={FILTER_LABEL}>Quick presets</div>
+            <div style={FILTER_LABEL}>What to bet</div>
             <div className="row" style={{ gap: 6 }}>
               {PRESETS.map((p) => (
                 <Pill key={p.id} active={activePreset === p.id} onClick={() => set({ markets: [...p.markets], ouSide: p.ouSide })}>{p.label}</Pill>
@@ -398,9 +473,9 @@ export default function DailySlips() {
             {win && <div className="label">Using custom date window</div>}
           </div>
 
-          <div className="stack" style={{ gap: 8 }}>
-            <div style={FILTER_LABEL}>Odds & chance</div>
-            <div style={GRID2}>
+          <div className="stack" style={{ gap: 6 }}>
+            <div style={FILTER_LABEL}>Chance &amp; target odds</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
               <label className="stack" style={{ gap: 4 }}>
                 <span className="label">Min %</span>
                 <input className="input" type="number" inputMode="decimal" min={55} max={99} step={1} style={smallInput} value={form.minP} onChange={(e) => set({ minP: e.target.value })} />
@@ -410,16 +485,14 @@ export default function DailySlips() {
                 <input className="input" type="number" inputMode="decimal" min={55} max={99} step={1} style={smallInput} value={form.maxP} onChange={(e) => set({ maxP: e.target.value })} />
               </label>
               <label className="stack" style={{ gap: 4 }}>
-                <span className="label">Min fair odds</span>
-                <input className="input" type="number" inputMode="decimal" min={1} step={0.01} style={smallInput} value={form.minOdds} onChange={(e) => set({ minOdds: e.target.value })} />
-              </label>
-              <label className="stack" style={{ gap: 4 }}>
-                <span className="label">Target odds (opt.)</span>
-                <input className="input" type="number" inputMode="decimal" min={1.5} max={100} step={0.1} placeholder="e.g. 3.5" style={smallInput} value={form.target} onChange={(e) => set({ target: e.target.value })} />
+                <span className="label">Target odds</span>
+                <input className="input" type="number" inputMode="decimal" min={1.5} max={100} step={0.1} placeholder="e.g. 5" style={smallInput} value={form.target} onChange={(e) => set({ target: e.target.value })} />
               </label>
             </div>
             {form.target.trim() !== '' && (
-              <div className="row"><Pill active={form.onlyTarget} onClick={() => set({ onlyTarget: !form.onlyTarget })}>Only show my target slip</Pill></div>
+              <div className="row" style={{ gap: 6 }}>
+                <Pill active={form.onlyTarget} onClick={() => set({ onlyTarget: !form.onlyTarget })}>Only show target ~{form.target}</Pill>
+              </div>
             )}
             {(() => {
               const minPVal = num(form.minP) / 100;
@@ -430,38 +503,61 @@ export default function DailySlips() {
                 return <Notice tone="warn">Min % is higher than Max % — they will be swapped automatically.</Notice>;
               }
               if (maxPossibleFair > 0 && Number.isFinite(minOddsVal) && minOddsVal > maxPossibleFair + 0.005) {
-                return <Notice tone="warn">Filter conflict: at Min {Math.round(minPVal * 100)}%, the highest possible fair odds is {maxPossibleFair.toFixed(2)}, which is below your Min fair odds ({minOddsVal.toFixed(2)}). Lower Min % or Min fair odds.</Notice>;
+                return <Notice tone="warn">Conflict in Advanced: Min fair odds ({minOddsVal.toFixed(2)}) is higher than possible at Min {Math.round(minPVal * 100)}% (max {maxPossibleFair.toFixed(2)}). Open Advanced to lower it.</Notice>;
               }
               return null;
             })()}
           </div>
 
-          <div className="stack" style={{ gap: 8 }}>
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <span style={FILTER_LABEL}>Over / Under</span>
-              <div className="seg" role="group" aria-label="Over or Under filter">
-                {([['all', 'Both'], ['over', 'Over'], ['under', 'Under']] as const).map(([v, label]) => (
-                  <button key={v} type="button" aria-pressed={form.ouSide === v} onClick={() => set({ ouSide: v })} style={{ minHeight: 32, padding: '0 12px', fontSize: 13 }}>{label}</button>
-                ))}
-              </div>
-            </div>
-            <div className="row" style={{ gap: 6 }}>
-              {OU_MARKETS.map((m) => (
-                <Pill key={m} active={form.markets.includes(m)} onClick={() => set({ markets: flip(form.markets, m) })}>{MARKET_LABELS[m] ?? m}</Pill>
-              ))}
-            </div>
-            {form.ouSide !== 'all' && <div className="label">Only {form.ouSide === 'over' ? 'Over' : 'Under'} lines for goals, halves, corners & cards.</div>}
-            <div style={{ ...FILTER_LABEL, paddingTop: 2 }}>Other markets</div>
-            <div className="row" style={{ gap: 6 }}>
-              {OTHER_MARKETS.map((m) => (
-                <Pill key={m} active={form.markets.includes(m)} onClick={() => set({ markets: flip(form.markets, m) })}>{MARKET_LABELS[m] ?? m}</Pill>
-              ))}
-            </div>
-          </div>
-
           <details style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
-            <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--muted)' }}>More options (leagues, dates, limits, draws)</summary>
-            <div className="stack" style={{ paddingTop: 12, gap: 12 }}>
+            <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 600, color: 'var(--muted)' }}>Advanced (custom markets, leagues, margin, draws)</summary>
+            <div className="stack" style={{ paddingTop: 12, gap: 14 }}>
+              <div className="stack" style={{ gap: 8 }}>
+                <div className="row" style={{ justifyContent: 'space-between' }}>
+                  <span style={FILTER_LABEL}>Custom markets</span>
+                  <div className="seg" role="group" aria-label="Over or Under filter">
+                    {([['all', 'Both'], ['over', 'Over'], ['under', 'Under']] as const).map(([v, label]) => (
+                      <button key={v} type="button" aria-pressed={form.ouSide === v} onClick={() => set({ ouSide: v })} style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}>{label}</button>
+                    ))}
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  {OU_MARKETS.map((m) => (
+                    <Pill key={m} active={form.markets.includes(m)} onClick={() => set({ markets: flip(form.markets, m) })}>{MARKET_LABELS[m] ?? m}</Pill>
+                  ))}
+                  {OTHER_MARKETS.map((m) => (
+                    <Pill key={m} active={form.markets.includes(m)} onClick={() => set({ markets: flip(form.markets, m) })}>{MARKET_LABELS[m] ?? m}</Pill>
+                  ))}
+                </div>
+                {form.ouSide !== 'all' && <div className="label">Over/Under setting applies to goals, halves, corners &amp; cards.</div>}
+              </div>
+
+              <div className="stack" style={{ gap: 6 }}>
+                <div style={FILTER_LABEL}>Slip &amp; odds rules</div>
+                <div style={GRID2}>
+                  <label className="stack" style={{ gap: 4 }}>
+                    <span className="label">Min fair odds</span>
+                    <input className="input" type="number" inputMode="decimal" min={1} step={0.01} style={smallInput} value={form.minOdds} onChange={(e) => set({ minOdds: e.target.value })} />
+                  </label>
+                  <label className="stack" style={{ gap: 4 }}>
+                    <span className="label">Est. bookie margin %</span>
+                    <input className="input" type="number" inputMode="decimal" min={0} max={15} step={0.5} style={smallInput} value={form.estMargin} onChange={(e) => set({ estMargin: e.target.value })} />
+                  </label>
+                  <label className="stack" style={{ gap: 4 }}>
+                    <span className="label">Max legs</span>
+                    <input className="input" type="number" inputMode="numeric" min={1} max={MAX_LEGS_LIMIT} step={1} style={smallInput} value={form.maxLegs} onChange={(e) => set({ maxLegs: e.target.value })} />
+                  </label>
+                  <label className="stack" style={{ gap: 4 }}>
+                    <span className="label">Max shared legs</span>
+                    <input className="input" type="number" inputMode="numeric" min={0} max={10} step={1} style={smallInput} value={form.shared} onChange={(e) => set({ shared: e.target.value })} />
+                  </label>
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  <Pill active={form.strictTarget} onClick={() => set({ strictTarget: !form.strictTarget })}>Floor: ≥ target</Pill>
+                </div>
+                <div className="label">Margin % is only used when live bookmaker odds aren&apos;t available.</div>
+              </div>
+
               <div className="stack" style={{ gap: 6 }}>
                 <div className="row" style={{ justifyContent: 'space-between' }}>
                   <span style={FILTER_LABEL}>Leagues</span>
@@ -477,11 +573,14 @@ export default function DailySlips() {
                     ))}
                   </div>
                 )}
-                <div className="row"><Pill active={form.full} onClick={() => set({ full: !form.full })}>Full-stats leagues only</Pill></div>
+                <div className="row" style={{ gap: 6 }}>
+                  <Pill active={form.full} onClick={() => set({ full: !form.full })}>Full-stats leagues only</Pill>
+                  <Pill active={form.skipLowSample} onClick={() => set({ skipLowSample: !form.skipLowSample })}>Skip low-sample (&lt; 6g)</Pill>
+                </div>
               </div>
 
               <div className="stack" style={{ gap: 6 }}>
-                <div style={FILTER_LABEL}>Custom window & multi-day</div>
+                <div style={FILTER_LABEL}>Custom dates</div>
                 <div style={GRID2}>
                   <label className="stack" style={{ gap: 4 }}>
                     <span className="label">From</span>
@@ -496,21 +595,6 @@ export default function DailySlips() {
                   <Pill active={form.mix} onClick={() => set({ mix: !form.mix })}>Mix games across days</Pill>
                   {win && <button type="button" className="btn ghost sm" onClick={() => set({ from: '', to: '' })}>Clear window</button>}
                 </div>
-              </div>
-
-              <div className="stack" style={{ gap: 6 }}>
-                <div style={FILTER_LABEL}>Slip limits</div>
-                <div style={GRID2}>
-                  <label className="stack" style={{ gap: 4 }}>
-                    <span className="label">Max legs</span>
-                    <input className="input" type="number" inputMode="numeric" min={1} max={MAX_LEGS_LIMIT} step={1} style={smallInput} value={form.maxLegs} onChange={(e) => set({ maxLegs: e.target.value })} />
-                  </label>
-                  <label className="stack" style={{ gap: 4 }}>
-                    <span className="label">Max shared legs</span>
-                    <input className="input" type="number" inputMode="numeric" min={0} max={10} step={1} style={smallInput} value={form.shared} onChange={(e) => set({ shared: e.target.value })} />
-                  </label>
-                </div>
-                <div className="label">0 = every slip uses different legs</div>
               </div>
 
               <div className="stack" style={{ gap: 6 }}>
@@ -532,7 +616,7 @@ export default function DailySlips() {
           </details>
 
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-            <span className="label">Legs stay {Math.round(HARD_MIN_P * 100)}%–{Math.round(HARD_MAX_P * 100)}%. Draws stay {Math.round(HARD_DRAW_MIN * 100)}%–{Math.round(HARD_DRAW_MAX * 100)}%.</span>
+            <span className="label">Limits: {Math.round(HARD_MIN_P * 100)}%–{Math.round(HARD_MAX_P * 100)}%</span>
             <button type="button" className="btn ghost sm" onClick={() => { setForm(FORM0); setMsg(''); }}>Reset</button>
           </div>
         </div>
@@ -548,6 +632,61 @@ export default function DailySlips() {
       {scan && scan.legs === 0 && (
         <EmptyState title={winFrom ? (scan.games === 0 ? 'No games kick off in this window' : 'No games with qualifying picks in this window') : `No games with qualifying picks ${todayOnly ? 'today' : 'for these days'}`} />
       )}
+      {scan && scan.legs > 0 && (() => {
+        const mode = scan.filters.rankMode ?? form.rankMode;
+        const margin = scan.filters.estMargin ?? DEFAULT_EST_MARGIN;
+        const singles = topSinglesOf(
+          attachBookOdds(saved.legs, prices, manualOdds).filter((l) => !scan.filters.skipLowSample || typeof l.sampleSize !== 'number' || l.sampleSize >= 6),
+          mode,
+          margin,
+          5,
+        );
+        return (
+          <div className="stack" style={{ gap: 12 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="h2">Top singles</span>
+              <div className="seg" role="group" aria-label="Ranking mode">
+                <button type="button" aria-pressed={mode === 'safe'} onClick={() => switchRankMode('safe')} style={{ minHeight: 32, padding: '0 12px', fontSize: 12 }}>Safe %</button>
+                <button type="button" aria-pressed={mode === 'value'} onClick={() => switchRankMode('value')} style={{ minHeight: 32, padding: '0 12px', fontSize: 12 }}>Value (+EV)</button>
+              </div>
+            </div>
+            <div className="card flat stack" style={{ gap: 2, paddingTop: 4, paddingBottom: 8 }}>
+              {singles.map((l) => {
+                const conf = confidenceOf(l);
+                const info = evOf(l, margin);
+                const fair = l.probability > 0 ? 1 / l.probability : 0;
+                const edgePct = (info.edgeVsDevig ?? info.ev) * 100;
+                const badgeCls = conf.level === 'high' ? 'badge ok' : conf.level === 'medium' ? 'badge' : 'badge warn';
+                return (
+                  <div key={`single-${l.match}-${l.label}`} style={ROW}>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="row" style={{ gap: 6, marginBottom: 2 }}>
+                        <span className="label">{l.match}</span>
+                        <span className={badgeCls} style={{ fontSize: 10, padding: '1px 6px' }}>{conf.label}</span>
+                      </div>
+                      <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
+                      <div className="label">
+                        {Math.round(l.probability * 100)}% · Fair {fair.toFixed(2)} · {info.real ? `Book ${info.odd.toFixed(2)}` : `Est ${info.odd.toFixed(2)}`}
+                        {info.real && (
+                          <span style={{ color: edgePct >= 3 ? 'var(--ok)' : edgePct < 0 ? 'var(--warn)' : undefined, fontWeight: 600 }}>
+                            {` · ${edgePct >= 0 ? '+' : '−'}${Math.abs(edgePct).toFixed(1)}% ${info.edgeVsDevig !== null ? 'no-vig' : 'EV'}`}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <button type="button" className="btn secondary sm" style={{ flex: 'none' }} onClick={() => addSingle(l)}>+ Slip</button>
+                  </div>
+                );
+              })}
+              <div className="label" style={{ paddingTop: 4 }}>
+                {mode === 'value'
+                  ? 'Value mode prioritizes real-priced +EV picks weighted by data confidence. Singles avoid multiplied bookie margin.'
+                  : 'Safe % mode ranks highest model probability first. Singles avoid multiplied bookie margin.'}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {scan && scan.legs > 0 && scan.slips.map((s) => (
         <div key={`${s.day ?? ''}-${s.target}`} className="card flat stack">
           {s.day ? <div className="label">{dayLabel(s.day)}</div> : null}
@@ -564,38 +703,37 @@ export default function DailySlips() {
                 <span className="badge">{s.legs.length} {s.legs.length === 1 ? 'leg' : 'legs'}</span>
               </div>
               <div className="row" style={{ gap: 24, flexWrap: 'wrap' }}>
-                <Stat label="Fair odds" value={s.odds.toFixed(2)} />
-                <Stat label="Win chance" value={`${winText(s)}%`} tone={s.probability < 0.5 ? 'warn' : 'ok'} />
                 {(() => {
-                  const pricedCount = s.legs.filter((l) => !!prices[priceKey(l)]).length;
-                  if (pricedCount === 0) return pricing ? <Stat label="Bookmaker odds" value="..." /> : null;
-                  if (pricedCount === s.legs.length) {
-                    const prod = s.legs.reduce((a, l) => a * (prices[priceKey(l)]?.odd ?? 1), 1);
-                    const edge = s.odds > 0 ? (prod / s.odds - 1) * 100 : 0;
-                    return (
-                      <Stat
-                        label="Bookmaker odds"
-                        value={prod.toFixed(2)}
-                        tone={edge >= 5 ? 'ok' : edge < 0 ? 'warn' : undefined}
-                        sub={`${edge >= 0 ? '+' : '−'}${Math.abs(edge).toFixed(1)}% vs fair`}
-                      />
-                    );
-                  }
-                  const mixedProd = s.legs.reduce((a, l) => {
-                    const p = prices[priceKey(l)];
-                    return a * (p ? p.odd : 1 / l.probability);
-                  }, 1);
+                  const margin = scan.filters.estMargin ?? DEFAULT_EST_MARGIN;
+                  const liveProd = s.legs.reduce((a, l) => a * bookOddOf(l, margin).odd, 1);
+                  const realCount = s.legs.filter((l) => bookOddOf(l, margin).real).length;
+                  const hitsTarget = liveProd >= s.target - 0.01;
+                  const srcLabel = realCount === s.legs.length
+                    ? 'Bookmaker odds'
+                    : realCount > 0
+                      ? `Mixed (${realCount}/${s.legs.length} real)`
+                      : pricing
+                        ? 'Bookable (checking…)'
+                        : `Est. bookable (~${Math.round(margin * 100)}% margin)`;
                   return (
                     <Stat
-                      label={`Est. (${pricedCount}/${s.legs.length} priced)`}
-                      value={mixedProd.toFixed(2)}
-                      sub="missing legs use fair"
+                      label={srcLabel}
+                      value={liveProd.toFixed(2)}
+                      tone={hitsTarget ? 'ok' : 'warn'}
+                      sub={hitsTarget ? `Meets ≥ ${s.target.toFixed(2)} target` : `Below ${s.target.toFixed(2)} target`}
                     />
                   );
                 })()}
+                <Stat label="Fair odds" value={s.odds.toFixed(2)} />
+                <Stat label="Win chance" value={`${winText(s)}%`} tone={s.probability < 0.5 ? 'warn' : 'ok'} />
               </div>
               <div className="muted">About 1 in {oneIn(s)}</div>
               <div className="muted">{s.note}</div>
+              {s.legs.length >= 9 && (
+                <div className="label" style={{ color: 'var(--warn)' }}>
+                  Tip: {s.legs.length} legs compounds bookie margin. Lower Max % slightly to hit ~{s.target} in fewer legs.
+                </div>
+              )}
               {(s.sharedWith ?? []).filter((x) => x.count > 0).map((x) => (
                 <div key={x.target} className="muted" style={{ color: '#b45309', fontWeight: 600 }}>Shares {x.count} {x.count === 1 ? 'leg' : 'legs'} with the ~{x.target} slip</div>
               ))}
@@ -604,27 +742,57 @@ export default function DailySlips() {
               <div className="muted">This slip settles after the last game</div>
               <div>
                 {s.legs.map((l) => {
-                  const pr = prices[priceKey(l)];
+                  const margin = scan.filters.estMargin ?? DEFAULT_EST_MARGIN;
+                  const pk = priceKey(l);
+                  const bInfo = bookOddOf(l, margin);
                   const fair = l.probability > 0 ? 1 / l.probability : 0;
-                  const edge = pr && fair > 0 ? (pr.odd / fair - 1) * 100 : null;
+                  const edge = fair > 0 ? (bInfo.odd / fair - 1) * 100 : 0;
+                  const isEditing = editingKey === pk;
                   return (
                     <div key={l.match + l.label} style={ROW}>
                       <div style={{ minWidth: 0 }}>
                         <div className="label">{l.match}</div>
                         <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
                       </div>
-                      <span className="num" style={{ fontWeight: 700, textAlign: 'right', flex: 'none' }}>
+                      <div className="num" style={{ fontWeight: 700, textAlign: 'right', flex: 'none' }}>
                         {Math.round(l.probability * 100)}%
-                        <span className="label" style={{ display: 'block' }}>
-                          Fair {fair.toFixed(2)}
-                          {pr ? ` · Book ${pr.odd.toFixed(2)}` : ''}
-                        </span>
-                        {pr && edge !== null && (
-                          <span className="label" style={{ display: 'block', color: edge >= 5 ? 'var(--ok)' : edge < 0 ? 'var(--warn)' : undefined }}>
-                            {edge >= 0 ? '+' : '−'}{Math.abs(edge).toFixed(1)}% {pr.book ? `· ${pr.book}` : ''}
-                          </span>
+                        {isEditing ? (
+                          <div className="row" style={{ gap: 4, justifyContent: 'flex-end', marginTop: 4 }}>
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step={0.01}
+                              min={1.02}
+                              max={100}
+                              autoFocus
+                              value={editVal}
+                              onChange={(e) => setEditVal(e.target.value)}
+                              onKeyDown={(e) => { if (e.key === 'Enter') applyManualOdd(l, editVal); if (e.key === 'Escape') setEditingKey(null); }}
+                              style={{ width: 64, minHeight: 28, padding: '0 6px', fontSize: 13, background: 'var(--field)', color: 'var(--text)', border: '1px solid var(--accent-line)', borderRadius: 6 }}
+                            />
+                            <button type="button" className="btn sm" style={{ minHeight: 28, padding: '0 8px', fontSize: 12 }} onClick={() => applyManualOdd(l, editVal)}>OK</button>
+                          </div>
+                        ) : (
+                          <>
+                            <span className="label" style={{ display: 'block' }}>
+                              Fair {fair.toFixed(2)} ·{' '}
+                              <button
+                                type="button"
+                                onClick={() => { setEditingKey(pk); setEditVal(bInfo.odd.toFixed(2)); }}
+                                title="Tap to enter your bookmaker's exact odd"
+                                style={{ background: 'none', border: 0, padding: 0, color: bInfo.real ? 'var(--text)' : 'var(--muted)', font: 'inherit', textDecoration: 'underline dotted', cursor: 'pointer' }}
+                              >
+                                {bInfo.real ? `${l.bookName === 'Manual' ? 'You' : 'Book'} ${bInfo.odd.toFixed(2)}` : `Est ${bInfo.odd.toFixed(2)}`}
+                              </button>
+                            </span>
+                            {bInfo.real && (
+                              <span className="label" style={{ display: 'block', color: edge >= 5 ? 'var(--ok)' : edge < 0 ? 'var(--warn)' : undefined }}>
+                                {edge >= 0 ? '+' : '−'}{Math.abs(edge).toFixed(1)}%{l.bookName && l.bookName !== 'Manual' ? ` · ${l.bookName}` : ''}
+                              </span>
+                            )}
+                          </>
                         )}
-                      </span>
+                      </div>
                     </div>
                   );
                 })}
@@ -632,7 +800,7 @@ export default function DailySlips() {
               <button type="button" className="btn" onClick={() => addSlip(s)}>Add to slip</button>
             </>
           )}
-          <div className="muted">Fair odds from the model, not bookmaker prices. No guarantees.</div>
+          <div className="muted">Tap any leg&apos;s Est/Book odd to type your sportsbook&apos;s exact price and rebuild live. No guarantees.</div>
         </div>
       ))}
       {scan && scan.legs > 0 && (scan.filters.maxShared ?? 0) === 0 && (

@@ -120,6 +120,34 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
         )}
       </div>
 
+      <div className="card stack">
+        <div className="eyebrow" style={{ color: 'var(--muted)' }}>Closing Line Value (CLV)</div>
+        {s.clv.n > 0 ? (
+          <>
+            <div style={GRID2}>
+              <Stat
+                label="Avg CLV"
+                value={s.clv.avgPct !== null ? signed(s.clv.avgPct * 100, 1, '%') : '-'}
+                tone={s.clv.avgPct !== null ? tone(s.clv.avgPct) : undefined}
+                sub={`${s.clv.n} tracked ${s.clv.n === 1 ? 'pick' : 'picks'}`}
+              />
+              <Stat
+                label="Beat close"
+                value={s.clv.beatRate !== null ? pct(s.clv.beatRate) : '-'}
+                sub={s.clv.avgClosingOdds !== null ? `Avg close ${s.clv.avgClosingOdds.toFixed(2)}` : undefined}
+              />
+            </div>
+            <div className="label">
+              {s.clv.ready
+                ? '30+ tracked picks — CLV is now a strong signal of true edge.'
+                : `${s.clv.n}/30 picks tracked. Aim for 30–50 picks with closing odds to read edge early.`}
+            </div>
+          </>
+        ) : (
+          <div className="label">Add optional Closing odds on Open or History picks (right before kickoff) to measure whether you beat the market in 30–50 picks.</div>
+        )}
+      </div>
+
       <div className="card" style={GRID2}>
         <Stat label="Record" value={`${s.won}-${s.lost}${s.voided ? `-${s.voided}` : ''}`} sub={`${s.settled} settled`} />
         <Stat label="Hit rate" value={pct(s.won / s.settled)} sub={`Last 20: ${pct(s.last20.rate)} (${s.last20.n})`} />
