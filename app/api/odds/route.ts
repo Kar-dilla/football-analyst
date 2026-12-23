@@ -1,12 +1,15 @@
 import { NextResponse } from 'next/server';
 import { bestPrice, findFixtureId, getBookmakers } from '@/lib/oddsLookup';
 import { priceKey } from '@/lib/pricesClient';
+import { requireAuth } from '@/lib/serverAuth';
 import type { Price, PriceReq } from '@/lib/pricesClient';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
+  const auth = await requireAuth(req, { bucket: 'odds' });
+  if (!auth.ok) return auth.response;
   const b = (await req.json().catch(() => null)) as { legs?: unknown } | null;
   const legs = Array.isArray(b?.legs)
     ? (b!.legs as PriceReq[]).filter((l) => l && typeof l.home === 'string' && typeof l.away === 'string' && typeof l.market === 'string').slice(0, 40)

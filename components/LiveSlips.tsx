@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { allCompetitions } from '@/lib/registry';
-import { espnSlug } from '@/lib/livefeed';
+import { espnSlug } from '@/lib/espnSlug';
 import { MAX_LEGS_LIMIT, buildSlips, normalizeFilters } from '@/lib/dailySlips';
 import type { DailyFilters, DailyLeg, DailySlip } from '@/lib/dailySlips';
 import type { SlipLeg } from '@/lib/slip';
 import { useApp } from '@/components/AppProvider';
+import { apiFetch } from '@/lib/apiFetch';
 import { LIVE_KEY, loadStored, saveStored } from '@/lib/slipStore';
 import { EmptyState, Notice, Stat } from '@/components/ui';
 
@@ -174,12 +175,17 @@ export default function LiveSlips() {
       setProgress({ n: i + 1, m: leagues.length, found: merged.size });
       try {
         ctl.current = new AbortController();
-        const res = await fetch('/api/live-slips', {
+        const res = await apiFetch('/api/live-slips', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ competitionId: leagues[i].id, filters: { minP: f.minP, maxP: f.maxP, markets: form.markets, minLegOdds: f.minLegOdds, minMinute: lo, maxMinute: hi, fullStatsOnly: form.full } }),
           signal: ctl.current.signal,
         });
+        if (res.status === 401 || res.status === 403 || res.status === 429) {
+          const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+          setMsg(errJson?.error || 'Live slips require a Pro plan.');
+          break;
+        }
         if (res.ok) {
           const j = (await res.json()) as { legs?: DailyLeg[] };
           for (const l of Array.isArray(j.legs) ? j.legs : []) {

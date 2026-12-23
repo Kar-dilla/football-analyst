@@ -1,5 +1,8 @@
 import { getOrSet } from '@/lib/cache';
+import { espnSlug } from '@/lib/espnSlug';
 import { getCompetition } from '@/lib/registry';
+
+export { espnSlug };
 
 export interface LiveMatch { home: string; away: string; state: 'pre' | 'in' | 'post'; minute: number | null; homeGoals: number; awayGoals: number; homeReds: number | null; awayReds: number | null; stats: { home: TeamLive; away: TeamLive } | null }
 export interface Fixture { home: string; away: string; kickoff: string }
@@ -11,18 +14,6 @@ interface Side { homeAway?: unknown; score?: unknown; team?: Team; statistics?: 
 interface Detail { redCard?: unknown; yellowCard?: unknown; type?: { text?: unknown }; team?: Team }
 interface Comp { competitors?: unknown; details?: unknown }
 interface Ev { status?: { displayClock?: unknown; type?: { state?: unknown; description?: unknown } }; competitions?: unknown }
-
-const SLUGS: Record<string, string> = {
-  epl: 'eng.1', seriea: 'ita.1', laliga: 'esp.1', bundesliga: 'ger.1', ligue1: 'fra.1',
-  eredivisie: 'ned.1', portugal: 'por.1', belgium: 'bel.1', superlig: 'tur.1', brazil: 'bra.1',
-  mls: 'usa.1', japan: 'jpn.1', saudi: 'ksa.1', india: 'ind.1', ucl: 'uefa.champions',
-  uel: 'uefa.europa', uecl: 'uefa.europa.conf', nations: 'uefa.nations', worldcup: 'fifa.world',
-  afcon: 'caf.nations', afconq: 'caf.nations_qual',
-  championship: 'eng.2', league1: 'eng.3', league2: 'eng.4', nationalleague: 'eng.5',
-  scotprem: 'sco.1', scotchamp: 'sco.2', scot1: 'sco.3', scot2: 'sco.4',
-  austria: 'aut.1', switzerland: 'sui.1', denmark: 'den.1', norway: 'nor.1',
-  sweden: 'swe.1', finland: 'fin.1', ireland: 'irl.1', romania: 'rou.1',
-};
 
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -117,7 +108,7 @@ async function fetchScoreboard(slug: string, date?: string): Promise<unknown> {
 }
 
 export async function fetchLive(competitionId: string, includeAll?: boolean): Promise<LiveMatch[]> {
-  const slug = Object.prototype.hasOwnProperty.call(SLUGS, competitionId) ? SLUGS[competitionId] : '';
+  const slug = espnSlug(competitionId) ?? '';
   if (!slug) return [];
   try {
     const data = await getOrSet<unknown>('espn:' + slug, 20000, () => fetchScoreboard(slug));
@@ -127,9 +118,6 @@ export async function fetchLive(competitionId: string, includeAll?: boolean): Pr
   }
 }
 
-export function espnSlug(competitionId: string): string | undefined {
-  return Object.prototype.hasOwnProperty.call(SLUGS, competitionId) ? SLUGS[competitionId] : undefined;
-}
 
 const ymd = (ms: number): string => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '');
 

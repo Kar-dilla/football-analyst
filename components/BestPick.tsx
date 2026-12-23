@@ -1,8 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { allCompetitions } from '@/lib/registry';
 import { DEFAULT_ALLOWED, loadSettings, saveSettings } from '@/lib/settings';
+import { apiFetch } from '@/lib/apiFetch';
+import { loadCloudSettings, saveCloudSettings } from '@/lib/cloudStore';
+import { useAuth } from '@/components/AuthProvider';
 import type { AllowedLines, BestResult, MenuItem } from '@/lib/best';
 import type { MatchesPanel } from '@/lib/types';
 import FixturePicker from '@/components/FixturePicker';
@@ -28,6 +31,9 @@ export default function BestPick({ onAnalyze, onAdd }: {
   onAnalyze: (item: MenuItem, competitionId: string) => void;
   onAdd: (item: MenuItem, match: string) => void;
 }) {
+  const { user, authReady, refreshAccount } = useAuth();
+  const uid = user?.uid ?? null;
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [comp, setComp] = useState('');
   const [match, setMatch] = useState('');
   const [mine, setMine] = useState('');
@@ -49,12 +55,40 @@ export default function BestPick({ onAnalyze, onAdd }: {
     } catch { /* storage unavailable */ }
   }, []);
 
+  useEffect(() => {
+    if (!authReady || !uid) return;
+    void loadCloudSettings(uid)
+      .then((cs) => {
+        if (!cs) return;
+        setAllowed(cs.allowed);
+        setMaxPct(cs.maxPct);
+        saveSettings({ allowed: cs.allowed, maxPct: cs.maxPct });
+        if (cs.defaultLeague && allCompetitions().some((c) => c.id === cs.defaultLeague)) {
+          setComp(cs.defaultLeague);
+          try { window.localStorage.setItem(LEAGUE_KEY, cs.defaultLeague); } catch { /* storage unavailable */ }
+        }
+      })
+      .catch(() => undefined);
+  }, [authReady, uid]);
+
+  useEffect(() => () => { if (saveTimer.current) clearTimeout(saveTimer.current); }, []);
+
+  function queueCloudSave(a: AllowedLines, m: number, league: string) {
+    if (!uid) return;
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => {
+      void saveCloudSettings(uid, { allowed: a, maxPct: m, ...(league ? { defaultLeague: league } : {}) }).catch(() => undefined);
+    }, 1000);
+  }
+
   function chooseLeague(id: string) {
     setComp(id);
     try { window.localStorage.setItem(LEAGUE_KEY, id); } catch { /* storage unavailable */ }
+    queueCloudSave(allowed, maxPct, id);
   }
   function persist(a: AllowedLines, m: number) {
     setAllowed(a); setMaxPct(m); saveSettings({ allowed: a, maxPct: m });
+    queueCloudSave(a, m, comp);
   }
   function editLine(g: G, f: F, v: string) {
     const n = parseFloat(v);
@@ -69,10 +103,11 @@ export default function BestPick({ onAnalyze, onAdd }: {
       const body: Record<string, unknown> = { match: m, competitionId: comp, allowed };
       if (mine.trim()) body.mine = mine.trim();
       if (maxPct < 100) body.maxProbability = maxPct / 100;
-      const r = await fetch('/api/best', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const r = await apiFetch('/api/best', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => null);
       if (!r.ok || !d) throw new Error((d && d.error) || `Request failed (${r.status})`);
       setRes(d as Res); setUsed({ match: m, comp });
+      void refreshAccount();
       const found = [...(d.mine ? [d.mine] : []), ...(d.top ?? [])] as MenuItem[];
       void fetchPrices(found.map((it) => ({ home: it.query.home, away: it.query.away, market: it.query.market, side: it.query.side, line: it.query.line }))).then((p) => setPrices((o) => ({ ...o, ...p })));
     } catch (e) { setErr(e instanceof Error ? e.message : 'Request failed'); }

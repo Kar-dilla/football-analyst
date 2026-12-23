@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import type { GapFacts } from '@/lib/types';
+import { apiFetch } from '@/lib/apiFetch';
 import { Field, Notice } from '@/components/ui';
 
 const lines = (s: string): string[] => s.split('\n').map((t) => t.trim()).filter(Boolean);
@@ -35,7 +36,7 @@ export default function GapFill({ needs, onRerun }: { needs: string[]; onRerun: 
     if (busy) return;
     setBusy('extract'); setExtractError(''); setDone(false);
     try {
-      const res = await fetch('/api/extract', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: t }) });
+      const res = await apiFetch('/api/extract', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: t }) });
       const data: unknown = await res.json().catch(() => null);
       const o = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
       if (!res.ok || typeof o.error === 'string') throw new Error(typeof o.error === 'string' && o.error ? o.error : `Request failed (${res.status})`);

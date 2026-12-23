@@ -1,0 +1,364 @@
+'use client';
+
+import {
+  collection,
+  deleteDoc,
+  deleteField,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import type { User } from 'firebase/auth';
+import { db } from '@/lib/firebase';
+import { handleFirestoreError, OperationType } from '@/lib/firestoreErrors';
+import type { AllowedLines } from '@/lib/best';
+import type { SlipLeg } from '@/lib/slip';
+import type { Pick } from '@/lib/types';
+
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'kardilla302@gmail.com';
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  plan: 'free' | 'pro';
+  role: 'user' | 'admin';
+  bankroll?: number;
+  unitSize?: number;
+}
+
+export interface CloudSettings {
+  allowed: AllowedLines;
+  maxPct: number;
+  defaultLeague?: string;
+  bankroll?: number;
+  unitSize?: number;
+}
+
+function sanitizeId(id: string): string {
+  const cleaned = id.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+  return SAFE_ID_RE.test(cleaned) ? cleaned : crypto.randomUUID();
+}
+
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((v) => stripUndefined(v)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) out[k] = stripUndefined(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function clampNum(v: unknown, lo: number, hi: number): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+  return Math.min(hi, Math.max(lo, v));
+}
+
+export async function ensureUserProfile(user: User): Promise<UserProfile> {
+  const path = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const d = snap.data();
+      return {
+        uid: user.uid,
+        email: String(d.email ?? user.email ?? ''),
+        displayName: String(d.displayName ?? user.displayName ?? ''),
+        plan: d.plan === 'pro' ? 'pro' : 'free',
+        role: d.role === 'admin' ? 'admin' : 'user',
+        ...(typeof d.bankroll === 'number' ? { bankroll: d.bankroll } : {}),
+        ...(typeof d.unitSize === 'number' ? { unitSize: d.unitSize } : {}),
+      };
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  const email = (user.email ?? '').trim().toLowerCase();
+  const isAdmin = user.emailVerified && email === BOOTSTRAPPED_ADMIN_EMAIL;
+  const profile: UserProfile = {
+    uid: user.uid,
+    email,
+    displayName: (user.displayName ?? email.split('@')[0] ?? 'User').slice(0, 120),
+    plan: isAdmin ? 'pro' : 'free',
+    role: isAdmin ? 'admin' : 'user',
+  };
+
+  try {
+    await setDoc(ref, {
+      ...profile,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return profile;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateUserBankroll(
+  uid: string,
+  bankroll?: number,
+  unitSize?: number
+): Promise<void> {
+  const path = `users/${uid}`;
+  const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  const b = clampNum(bankroll, 0, 10_000_000);
+  const u = clampNum(unitSize, 0, 1_000_000);
+  if (b !== undefined) patch.bankroll = b;
+  if (u !== undefined) patch.unitSize = u;
+  try {
+    await updateDoc(doc(db, 'users', uid), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function listAllUsersForAdmin(): Promise<UserProfile[]> {
+  const path = 'users';
+  try {
+    const q = query(collection(db, path), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        uid: d.id,
+        email: String(data.email ?? ''),
+        displayName: String(data.displayName ?? ''),
+        plan: data.plan === 'pro' ? 'pro' : 'free',
+        role: data.role === 'admin' ? 'admin' : 'user',
+        ...(typeof data.bankroll === 'number' ? { bankroll: data.bankroll } : {}),
+        ...(typeof data.unitSize === 'number' ? { unitSize: data.unitSize } : {}),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminSetUserPlan(targetUid: string, plan: 'free' | 'pro'): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      plan,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function loadCloudPicks(uid: string): Promise<Pick[]> {
+  const path = `users/${uid}/picks`;
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(200));
+    const snap = await getDocs(q);
+    const picks: Pick[] = [];
+    for (const d of snap.docs) {
+      const data = d.data();
+      if (!data.analysis || typeof data.analysis !== 'object') continue;
+      picks.push({
+        id: d.id,
+        analysis: data.analysis as Pick['analysis'],
+        threshold: typeof data.threshold === 'number' ? data.threshold : 0.85,
+        usedGapFill: Boolean(data.usedGapFill),
+        ...(typeof data.odds === 'number' ? { odds: data.odds } : {}),
+        ...(data.result === 'won' || data.result === 'lost' || data.result === 'void'
+          ? { result: data.result }
+          : {}),
+        ...(typeof data.settledAt === 'string' ? { settledAt: data.settledAt } : {}),
+        ...(data.live && typeof data.live === 'object' ? { live: data.live as Pick['live'] } : {}),
+      });
+    }
+    return picks;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+function pickDocPayload(uid: string, pick: Pick, pickId: string) {
+  const cleanAnalysis = stripUndefined(pick.analysis);
+  const payload: Record<string, unknown> = {
+    ownerId: uid,
+    pickId,
+    threshold: Math.min(1, Math.max(0, Number.isFinite(pick.threshold) ? pick.threshold : 0.85)),
+    usedGapFill: Boolean(pick.usedGapFill),
+    analysis: cleanAnalysis,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  const odds = clampNum(pick.odds, 1.01, 1000);
+  if (odds !== undefined) payload.odds = odds;
+  if (pick.result === 'won' || pick.result === 'lost' || pick.result === 'void') {
+    payload.result = pick.result;
+  }
+  if (typeof pick.settledAt === 'string' && pick.settledAt) {
+    payload.settledAt = pick.settledAt.slice(0, 40);
+  }
+  if (pick.live && typeof pick.live === 'object') {
+    payload.live = stripUndefined(pick.live);
+  }
+  return payload;
+}
+
+export async function saveCloudPick(uid: string, pick: Pick): Promise<string> {
+  const pickId = sanitizeId(pick.id);
+  const path = `users/${uid}/picks/${pickId}`;
+  try {
+    await setDoc(doc(db, 'users', uid, 'picks', pickId), pickDocPayload(uid, pick, pickId));
+    return pickId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCloudPick(uid: string, pickIdRaw: string, patch: Partial<Pick>): Promise<void> {
+  const pickId = sanitizeId(pickIdRaw);
+  const path = `users/${uid}/picks/${pickId}`;
+  const out: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  if ('odds' in patch) {
+    const o = clampNum(patch.odds, 1.01, 1000);
+    out.odds = o !== undefined ? o : deleteField();
+  }
+  if ('result' in patch) {
+    if (patch.result === 'won' || patch.result === 'lost' || patch.result === 'void') {
+      out.result = patch.result;
+    } else {
+      out.result = deleteField();
+    }
+  }
+  if ('settledAt' in patch) {
+    out.settledAt =
+      typeof patch.settledAt === 'string' && patch.settledAt
+        ? patch.settledAt.slice(0, 40)
+        : deleteField();
+  }
+  try {
+    await updateDoc(doc(db, 'users', uid, 'picks', pickId), out);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCloudPick(uid: string, pickIdRaw: string): Promise<void> {
+  const pickId = sanitizeId(pickIdRaw);
+  const path = `users/${uid}/picks/${pickId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'picks', pickId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function loadCloudSlip(uid: string): Promise<SlipLeg[] | null> {
+  const path = `users/${uid}/slip/current`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'slip', 'current'));
+    if (!snap.exists()) return null;
+    const legs = snap.data().legs;
+    if (!Array.isArray(legs)) return [];
+    return legs
+      .filter(
+        (l): l is SlipLeg =>
+          Boolean(l) &&
+          typeof l.id === 'string' &&
+          typeof l.match === 'string' &&
+          typeof l.label === 'string' &&
+          typeof l.probability === 'number'
+      )
+      .slice(0, 30);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveCloudSlip(uid: string, legs: SlipLeg[]): Promise<void> {
+  const path = `users/${uid}/slip/current`;
+  const clean = legs.slice(0, 30).map((l) => ({
+    id: String(l.id).slice(0, 300),
+    match: String(l.match).slice(0, 160),
+    label: String(l.label).slice(0, 200),
+    probability: Math.min(1, Math.max(0, Number.isFinite(l.probability) ? l.probability : 0.5)),
+  }));
+  try {
+    const ref = doc(db, 'users', uid, 'slip', 'current');
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, { legs: clean, updatedAt: serverTimestamp() });
+    } else {
+      await setDoc(ref, { ownerId: uid, legs: clean, updatedAt: serverTimestamp() });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadCloudSettings(uid: string): Promise<CloudSettings | null> {
+  const path = `users/${uid}/settings/preferences`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'settings', 'preferences'));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    if (!d.allowed || typeof d.allowed !== 'object') return null;
+    return {
+      allowed: d.allowed as AllowedLines,
+      maxPct: typeof d.maxPct === 'number' ? d.maxPct : 100,
+      ...(typeof d.defaultLeague === 'string' ? { defaultLeague: d.defaultLeague } : {}),
+      ...(typeof d.bankroll === 'number' ? { bankroll: d.bankroll } : {}),
+      ...(typeof d.unitSize === 'number' ? { unitSize: d.unitSize } : {}),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveCloudSettings(uid: string, s: CloudSettings): Promise<void> {
+  const path = `users/${uid}/settings/preferences`;
+  const range = (r: { overMin: number; overMax: number; underMin: number; underMax: number }) => ({
+    overMin: Math.min(20, Math.max(0, Number(r.overMin) || 0)),
+    overMax: Math.min(20, Math.max(0, Number(r.overMax) || 0)),
+    underMin: Math.min(20, Math.max(0, Number(r.underMin) || 0)),
+    underMax: Math.min(20, Math.max(0, Number(r.underMax) || 0)),
+  });
+  const allowed = {
+    goals: range(s.allowed.goals),
+    firsthalf: range(s.allowed.firsthalf),
+    secondhalf: range(s.allowed.secondhalf),
+    corners: range(s.allowed.corners),
+    cards: range(s.allowed.cards),
+  };
+  const payload: Record<string, unknown> = {
+    allowed,
+    maxPct: Math.min(100, Math.max(50, Number(s.maxPct) || 100)),
+    updatedAt: serverTimestamp(),
+  };
+  if (typeof s.defaultLeague === 'string') payload.defaultLeague = s.defaultLeague.slice(0, 40);
+  const b = clampNum(s.bankroll, 0, 10_000_000);
+  const u = clampNum(s.unitSize, 0, 1_000_000);
+  if (b !== undefined) payload.bankroll = b;
+  if (u !== undefined) payload.unitSize = u;
+  try {
+    const ref = doc(db, 'users', uid, 'settings', 'preferences');
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, { ownerId: uid, ...payload });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}

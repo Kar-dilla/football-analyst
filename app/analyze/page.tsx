@@ -1,6 +1,7 @@
 'use client';
 
 import AnalyzeForm from '@/components/AnalyzeForm';
+import AuthGateBanner from '@/components/AuthGateBanner';
 import { useApp } from '@/components/AppProvider';
 import { Notice, PageHeader } from '@/components/ui';
 import { betLabel } from '@/lib/label';
@@ -11,6 +12,7 @@ export default function AnalyzePage() {
     <main data-gapfill={usedGapFill ? '1' : '0'}>
       <PageHeader eyebrow="Analyze" title="One bet, checked" subtitle="Probability, range and what could go wrong." />
       <div className="stack">
+        <AuthGateBanner />
         <AnalyzeForm onResult={setResult} resetKey={formResetKey} />
         {analyzeError && <Notice tone="bad">{analyzeError}</Notice>}
         {analysis && !sheetOpen && (

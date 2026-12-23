@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { apiFetch } from '@/lib/apiFetch';
 import { allCompetitions } from '@/lib/registry';
 import type { Analysis } from '@/lib/types';
 import FixturePicker from '@/components/FixturePicker';
@@ -54,7 +55,7 @@ export default function AnalyzeForm(props: { onResult: (analysis: Analysis, thre
     try {
       const body: Record<string, unknown> = { raw: text, threshold: pct / 100 };
       if (competitionId) body.competitionId = competitionId;
-      const res = await fetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const res = await apiFetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {
         setError((data && data.error) || `Request failed (${res.status})`);

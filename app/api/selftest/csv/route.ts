@@ -1,3 +1,4 @@
+import { requireInternalAccess } from '@/lib/internalGuard';
 import { NextResponse } from 'next/server';
 import { getCompetition } from '@/lib/registry';
 import { loadLeagueAvg, loadTeamStats, loadTeamStatsAnywhere } from '@/lib/sources/csv';
@@ -6,7 +7,8 @@ import { getFixtures, getTable } from '@/lib/sources/fd';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request): Promise<Response> {
-  if (process.env.VERCEL) return new Response('Not found', { status: 404 });
+  const denied = await requireInternalAccess(req);
+  if (denied) return denied;
   const params = new URL(req.url).searchParams;
   const team = params.get('team') || 'Arsenal';
   const comp = getCompetition(params.get('comp') || 'Premier League');

@@ -1,6 +1,7 @@
 import { bestPicks } from '@/lib/best';
 import type { AllowedLines, AllowedRange } from '@/lib/best';
 import { getCompetition } from '@/lib/registry';
+import { requireAuth } from '@/lib/serverAuth';
 import { loadMatchesPanel, loadTeamStatsAnywhere } from '@/lib/sources/csv';
 import type { MatchesPanel } from '@/lib/types';
 
@@ -14,7 +15,7 @@ const bad = (error = 'Invalid request.') => json({ error }, 400);
 const fail = (e: unknown): Response => {
   const m = e instanceof Error ? e.message : '';
   const err = (error: string, status: number) => json({ error }, status);
-  if (m.startsWith('MISSING_KEY:')) return err(`Server setup incomplete: ${m.slice(12).trim()} is not set in the Vercel environment variables.`, 500);
+  if (m.startsWith('MISSING_KEY:')) return err(`Server setup incomplete: ${m.slice(12).trim()} is not configured.`, 500);
   if (m.includes('HTTP_429')) return err('Too many requests right now. Wait a minute and try again shortly.', 429);
   if (m.includes('HTTP_')) return err('A data service is unavailable. Try again shortly.', 502);
   if (m.startsWith('NO_DATA')) return err((m.startsWith('NO_DATA:') ? m.slice(8).trim() : '') || 'No data found for that request.', 404);
@@ -57,6 +58,8 @@ const withTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
   Promise.race([p, new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms))]);
 
 export async function POST(req: Request): Promise<Response> {
+  const auth = await requireAuth(req, { bucket: 'analysis' });
+  if (!auth.ok) return auth.response;
   const b = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!b || typeof b !== 'object' || Array.isArray(b)) return bad();
   const match = typeof b.match === 'string' ? b.match.trim() : '';

@@ -2,16 +2,20 @@
 
 import { useState } from 'react';
 import type { CSSProperties } from 'react';
+import { useAuth } from '@/components/AuthProvider';
 import { Accordion, Dot, EmptyState, Field, Gauge, Meter, Notice, PageHeader, Section, Segmented, Skeleton, Stat, Stepper } from '@/components/ui';
 
 type Tab = 'open' | 'history' | 'stats';
 const grid = (cols: string): CSSProperties => ({ display: 'grid', gap: 12, gridTemplateColumns: cols });
 
 export default function DesignPage() {
+  const { authReady, isAdmin } = useAuth();
   const [tab, setTab] = useState<Tab>('open');
   const [minute, setMinute] = useState(67);
   const [home, setHome] = useState(1);
   const [away, setAway] = useState(0);
+  if (!authReady) return <div className="card muted">Loading…</div>;
+  if (!isAdmin) return <EmptyState title="Not available" body="This internal design preview is restricted to administrators." />;
   return (
     <div>
       <PageHeader eyebrow="Matchday" title="Best picks" subtitle="Premier League picks above your safe threshold." right={<span className="badge ok"><Dot tone="ok" />3 live</span>} />

@@ -186,7 +186,7 @@ export default function ResultCard({ analysis: a, threshold, onRerun }: { analys
         )}
         {a.gaps.length > 0 && <Accordion title="Gaps" count={a.gaps.length}><List items={a.gaps} /></Accordion>}
 
-        <p className="muted" style={{ margin: 0 }}>Model estimate from team stats, not a guarantee. Bookmaker odds are not known.</p>
+        <p className="muted" style={{ margin: 0 }}>Model estimate from team stats, not a guarantee. Compare against your bookmaker odds before betting.</p>
         {onRerun && <GapFill needs={a.needs} onRerun={onRerun} />}
       </div>
     </div>

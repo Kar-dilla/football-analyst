@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import type { Pick } from '@/lib/types';
-import { removePick, updatePick } from '@/lib/store';
 import { useApp } from '@/components/AppProvider';
 import { betLabel } from '@/lib/label';
 import { EmptyState, Segmented } from '@/components/ui';
@@ -16,8 +15,8 @@ const stamp = (p: Pick) => p.settledAt ?? p.analysis.createdAt;
 const BADGE = { won: 'badge ok', lost: 'badge bad', void: 'badge' } as const;
 const ROW = { width: '100%', minHeight: 52, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '10px 4px', color: 'var(--text)', font: 'inherit', textAlign: 'left', cursor: 'pointer' } as const;
 
-export default function History({ picks, onChange }: { picks: Pick[]; onChange: () => void }) {
-  const { notify } = useApp();
+export default function History({ picks }: { picks: Pick[]; onChange?: () => void }) {
+  const { notify, patchPickRecord, deletePickRecord } = useApp();
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(PAGE);
@@ -29,15 +28,13 @@ export default function History({ picks, onChange }: { picks: Pick[]; onChange: 
   const q = query.trim().toLowerCase();
   const rows = settled.filter((p) => (filter === 'all' || p.result === filter) && (!q || p.analysis.query.raw.toLowerCase().includes(q)));
   const reopen = (p: Pick) => {
-    updatePick(p.id, { result: undefined, settledAt: undefined });
-    onChange();
+    patchPickRecord(p.id, { result: undefined, settledAt: undefined });
     setOpenId('');
     notify('Moved back to Open');
   };
   const del = (p: Pick) => {
     if (!window.confirm('Delete this pick?')) return;
-    removePick(p.id);
-    onChange();
+    deletePickRecord(p.id);
   };
   if (settled.length === 0) return <EmptyState title="No settled picks yet" body="Won, lost and void picks collect here." />;
   return (

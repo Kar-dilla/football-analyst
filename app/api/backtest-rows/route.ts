@@ -1,3 +1,4 @@
+import { requireInternalAccess } from '@/lib/internalGuard';
 import { runBacktestRows } from '@/lib/backtest';
 
 export const dynamic = 'force-dynamic';
@@ -6,7 +7,8 @@ export const maxDuration = 60;
 const VARIANTS = ['old', 'dcMix', 'strengthsDcMix'] as const;
 
 export async function GET(req: Request): Promise<Response> {
-  if (process.env.VERCEL) return new Response('Not found', { status: 404 });
+  const denied = await requireInternalAccess(req);
+  if (denied) return denied;
   try {
     const sp = new URL(req.url).searchParams;
     const comp = (sp.get('comp') ?? '').trim();

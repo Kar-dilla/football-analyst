@@ -1,3 +1,4 @@
+import { requireInternalAccess } from '@/lib/internalGuard';
 import type { BaseResult, MarketKind, MatchData, ParsedQuery } from '@/lib/types';
 import { goalsModel } from '@/lib/models/goals';
 import { halvesModel } from '@/lib/models/halves';
@@ -24,7 +25,8 @@ const twin = (side: ParsedQuery['side']): MatchData =>
 const prob = (r: BaseResult | null) => (r ? r.probability : NaN);
 
 export async function GET(req: Request): Promise<Response> {
-  if (process.env.VERCEL) return new Response('Not found', { status: 404 });
+  const denied = await requireInternalAccess(req);
+  if (denied) return denied;
   void req;
   const ladder = goalsModel(sample)?.ladder ?? [];
   const o05 = prob(goalsModel(ask('goals_ou', 'over', 0.5)));

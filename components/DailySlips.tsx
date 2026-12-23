@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { allCompetitions } from '@/lib/registry';
-import { espnSlug } from '@/lib/livefeed';
+import { espnSlug } from '@/lib/espnSlug';
 import { ALL_MARKETS, HARD_DRAW_MAX, HARD_DRAW_MIN, HARD_MAX_P, HARD_MIN_P, MAX_LEGS_LIMIT, MAX_WINDOW_MS, buildDrawSlips, buildSlips, normalizeFilters, windowOffsets } from '@/lib/dailySlips';
 import type { DailyFilters, DailyLeg, DailySlip } from '@/lib/dailySlips';
 import type { SlipLeg } from '@/lib/slip';
 import { useApp } from '@/components/AppProvider';
+import { apiFetch } from '@/lib/apiFetch';
 import { fetchPrices, priceKey } from '@/lib/pricesClient';
 import type { Price } from '@/lib/pricesClient';
 import { DAILY_KEY, loadStored, saveStored } from '@/lib/slipStore';
@@ -230,12 +231,17 @@ export default function DailySlips() {
         setProgress({ n: i + 1, m: leagues.length, found: merged.size, d: d + 1, k: offsets.length });
         try {
           ctl.current = new AbortController();
-          const res = await fetch('/api/daily', {
+          const res = await apiFetch('/api/daily', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ competitionId: leagues[i].id, tz, filters: f, dayOffset: offsets[d], ...(win ?? {}) }),
             signal: ctl.current.signal,
           });
+          if (res.status === 401 || res.status === 403 || res.status === 429) {
+            const errJson = (await res.json().catch(() => null)) as { error?: string } | null;
+            setMsg(errJson?.error || 'Request stopped. Sign in or check your plan limits.');
+            break sweep;
+          }
           if (res.ok) {
             const j = (await res.json()) as { legs?: DailyLeg[]; games?: number; drawLegs?: DailyLeg[] };
             if (Array.isArray(j.legs)) merge(j.legs);

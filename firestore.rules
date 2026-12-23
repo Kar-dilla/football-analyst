@@ -1,0 +1,245 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Global Hardened Primitives ----
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'kardilla302@gmail.com';
+    }
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+    function userDocExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+    function isOptionalNumber(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'plan', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'plan', 'role', 'bankroll', 'unitSize', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.plan is string && data.plan in ['free', 'pro']
+        && data.role is string && data.role in ['user', 'admin']
+        && isOptionalNumber(data, 'bankroll', 0, 10000000)
+        && isOptionalNumber(data, 'unitSize', 0, 1000000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAllowedRange(r) {
+      return r is map
+        && r.keys().hasAll(['overMin', 'overMax', 'underMin', 'underMax'])
+        && r.keys().hasOnly(['overMin', 'overMax', 'underMin', 'underMax'])
+        && r.overMin is number && r.overMin >= 0 && r.overMin <= 20
+        && r.overMax is number && r.overMax >= 0 && r.overMax <= 20
+        && r.underMin is number && r.underMin >= 0 && r.underMin <= 20
+        && r.underMax is number && r.underMax >= 0 && r.underMax <= 20;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll(['ownerId', 'allowed', 'maxPct', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'allowed', 'maxPct', 'defaultLeague', 'bankroll', 'unitSize', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.allowed is map
+        && data.allowed.keys().hasAll(['goals', 'firsthalf', 'secondhalf', 'corners', 'cards'])
+        && data.allowed.keys().hasOnly(['goals', 'firsthalf', 'secondhalf', 'corners', 'cards'])
+        && isValidAllowedRange(data.allowed.goals)
+        && isValidAllowedRange(data.allowed.firsthalf)
+        && isValidAllowedRange(data.allowed.secondhalf)
+        && isValidAllowedRange(data.allowed.corners)
+        && isValidAllowedRange(data.allowed.cards)
+        && data.maxPct is number && data.maxPct >= 50 && data.maxPct <= 100
+        && isOptionalString(data, 'defaultLeague', 40)
+        && isOptionalNumber(data, 'bankroll', 0, 10000000)
+        && isOptionalNumber(data, 'unitSize', 0, 1000000)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedPick(data, userId, pickId) {
+      return data.keys().hasAll(['ownerId', 'pickId', 'threshold', 'usedGapFill', 'analysis', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'pickId', 'threshold', 'usedGapFill', 'odds', 'result', 'settledAt', 'analysis', 'live', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.pickId is string && data.pickId == pickId && isValidId(data.pickId)
+        && data.threshold is number && data.threshold >= 0 && data.threshold <= 1
+        && data.usedGapFill is bool
+        && isOptionalNumber(data, 'odds', 1.01, 1000)
+        && (!('result' in data) || (data.result is string && data.result in ['won', 'lost', 'void']))
+        && isOptionalString(data, 'settledAt', 40)
+        && data.analysis is map && data.analysis.size() <= 30
+        && 'query' in data.analysis && data.analysis.query is map
+        && 'probability' in data.analysis && data.analysis.probability is number
+        && data.analysis.probability >= 0 && data.analysis.probability <= 1
+        && (!('live' in data) || (data.live is map && data.live.size() <= 20))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSlipLegItem(leg) {
+      return leg is map
+        && leg.keys().hasAll(['id', 'match', 'label', 'probability'])
+        && leg.keys().hasOnly(['id', 'match', 'label', 'probability'])
+        && leg.id is string && leg.id.size() >= 1 && leg.id.size() <= 300
+        && leg.match is string && leg.match.size() >= 1 && leg.match.size() <= 160
+        && leg.label is string && leg.label.size() >= 1 && leg.label.size() <= 200
+        && leg.probability is number && leg.probability >= 0 && leg.probability <= 1;
+    }
+
+    function isValidUserSlip(data, userId) {
+      return data.keys().hasAll(['ownerId', 'legs', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'legs', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.legs is list && data.legs.size() <= 30
+        && (data.legs.size() == 0 || isValidSlipLegItem(data.legs[0]))
+        && data.updatedAt is timestamp;
+    }
+
+    // ---- /admins/{adminId} ----
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // ---- /users/{userId} (Contains PII: email) ----
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      // Create: owner can only register as free/user; bootstrapped admin may initialize as pro/admin.
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().plan == 'free' && incoming().role == 'user')
+          || (isBootstrappedAdmin() && incoming().plan == 'pro' && incoming().role == 'admin')
+        );
+
+      // Update: action-based with strict affectedKeys and immutable identity fields.
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Admin updates subscription plan (manual billing management before Stripe)
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'updatedAt']))
+          // Action: Owner updates display name / bankroll / unitSize
+          || (
+            isOwner(userId)
+            && incoming().plan == existing().plan
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'bankroll', 'unitSize', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      // ---- /users/{userId}/settings/{settingsId} ----
+      match /settings/{settingsId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(settingsId) && isOwner(userId);
+        allow list: if false;
+        allow create: if isVerified()
+          && isValidId(userId) && isValidId(settingsId)
+          && isOwner(userId)
+          && settingsId == 'preferences'
+          && isValidUserSettings(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isVerified()
+          && isValidId(userId) && isValidId(settingsId)
+          && isOwner(userId)
+          && settingsId == 'preferences'
+          && isValidUserSettings(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['allowed', 'maxPct', 'defaultLeague', 'bankroll', 'unitSize', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // ---- /users/{userId}/picks/{pickId} ----
+      match /picks/{pickId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(pickId) && isOwner(userId);
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId) && isValidId(pickId)
+          && isOwner(userId)
+          && isValidSavedPick(incoming(), userId, pickId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isVerified()
+          && isValidId(userId) && isValidId(pickId)
+          && isOwner(userId)
+          && isValidSavedPick(incoming(), userId, pickId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().pickId == existing().pickId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Owner updates odds or settles/reopens pick result
+            incoming().diff(existing()).affectedKeys().hasOnly(['odds', 'result', 'settledAt', 'updatedAt'])
+          );
+        allow delete: if isVerified() && isValidId(userId) && isValidId(pickId) && isOwner(userId);
+      }
+
+      // ---- /users/{userId}/slip/{slipId} ----
+      match /slip/{slipId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(slipId) && isOwner(userId);
+        allow list: if false;
+        allow create: if isVerified()
+          && isValidId(userId) && isValidId(slipId)
+          && isOwner(userId)
+          && slipId == 'current'
+          && isValidUserSlip(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+        allow update: if isVerified()
+          && isValidId(userId) && isValidId(slipId)
+          && isOwner(userId)
+          && slipId == 'current'
+          && isValidUserSlip(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(userId) && isValidId(slipId) && isOwner(userId) && slipId == 'current';
+      }
+    }
+  }
+}

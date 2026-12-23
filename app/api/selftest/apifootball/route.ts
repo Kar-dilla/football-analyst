@@ -1,10 +1,12 @@
+import { requireInternalAccess } from '@/lib/internalGuard';
 import { getRecentEvents } from '@/lib/sources/apifootball';
 import { tavilySearch } from '@/lib/sources/tavily';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request): Promise<Response> {
-  if (process.env.VERCEL) return new Response('Not found', { status: 404 });
+  const denied = await requireInternalAccess(req);
+  if (denied) return denied;
   const { searchParams } = new URL(req.url);
   const team = searchParams.get('team') ?? 'Arsenal';
   const q = searchParams.get('q') ?? `${team} team news`;

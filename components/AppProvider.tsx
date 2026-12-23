@@ -1,10 +1,20 @@
 'use client';
 
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { loadPicks, savePick } from '@/lib/store';
+import { loadPicks, removePick, savePick, updatePick } from '@/lib/store';
 import { loadSlip, saveSlip } from '@/lib/slip';
 import type { SlipLeg } from '@/lib/slip';
+import { useAuth } from '@/components/AuthProvider';
+import { apiFetch } from '@/lib/apiFetch';
+import {
+  deleteCloudPick,
+  loadCloudPicks,
+  loadCloudSlip,
+  saveCloudPick,
+  saveCloudSlip,
+  updateCloudPick,
+} from '@/lib/cloudStore';
 import type { MenuItem } from '@/lib/best';
 import type { Analysis, GapFacts, ParsedQuery, Pick } from '@/lib/types';
 
@@ -21,7 +31,10 @@ export interface AppState {
   setResult: (analysis: Analysis, threshold: number, raw: string, competitionId: string) => void;
   rerun: (gap: GapFacts) => Promise<void>;
   analyzeItem: (item: MenuItem, competitionId: string) => Promise<boolean>;
-  refreshPicks: () => void;
+  refreshPicks: () => Promise<void>;
+  addPickRecord: (pick: Pick) => void;
+  patchPickRecord: (id: string, patch: Partial<Pick>) => void;
+  deletePickRecord: (id: string) => void;
   addLeg: (leg: SlipLeg) => LegResult; removeLeg: (id: string) => void; clearSlip: () => void;
   savePickNow: () => void; addAnalysisToSlip: () => LegResult;
   notify: (message: string, undo?: () => void) => void;
@@ -39,7 +52,7 @@ export function useApp(): AppState {
 }
 
 async function post(body: Record<string, unknown>): Promise<Analysis> {
-  const res = await fetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const res = await apiFetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const data = await res.json().catch(() => null);
   if (!res.ok || !data) throw new Error((data && data.error) || `Request failed (${res.status})`);
   return data as Analysis;
@@ -64,6 +77,9 @@ function legLabel(a: Analysis): string {
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
+  const { user, authReady, refreshAccount } = useAuth();
+  const uid = user?.uid ?? null;
+
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [threshold, setThreshold] = useState(0.85);
   const [raw, setRaw] = useState('');
@@ -77,16 +93,84 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [analysisSession, setAnalysisSession] = useState(0);
   const [formResetKey, setFormResetKey] = useState(0);
   const slipRef = useRef<SlipLeg[]>([]);
+  const slipSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionRef = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => { setPicks(loadPicks()); }, []);
-  useEffect(() => { const s = loadSlip(); slipRef.current = s; setSlip(s); }, []);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  const notify = useCallback((message: string, undo?: () => void) => {
+    if (timer.current) clearTimeout(timer.current);
+    setToast({ message, undo });
+    timer.current = setTimeout(() => setToast(null), 6000);
+  }, []);
+
+  const refreshPicks = useCallback(async () => {
+    if (uid) {
+      try {
+        const cloud = await loadCloudPicks(uid);
+        setPicks(cloud);
+      } catch (e) {
+        console.error('[AppProvider] loadCloudPicks failed:', e);
+        notify('Could not sync picks from cloud.');
+      }
+    } else {
+      setPicks(loadPicks());
+    }
+  }, [uid, notify]);
+
+  // Initial load & re-sync whenever auth state resolves or changes
+  useEffect(() => {
+    if (!authReady) return;
+    if (uid) {
+      void loadCloudPicks(uid)
+        .then(setPicks)
+        .catch(() => setPicks(loadPicks()));
+      void loadCloudSlip(uid)
+        .then((cloudSlip) => {
+          if (cloudSlip !== null) {
+            slipRef.current = cloudSlip;
+            setSlip(cloudSlip);
+          } else {
+            const local = loadSlip();
+            slipRef.current = local;
+            setSlip(local);
+            if (local.length > 0) void saveCloudSlip(uid, local).catch(() => undefined);
+          }
+        })
+        .catch(() => {
+          const local = loadSlip();
+          slipRef.current = local;
+          setSlip(local);
+        });
+    } else {
+      setPicks(loadPicks());
+      const s = loadSlip();
+      slipRef.current = s;
+      setSlip(s);
+    }
+  }, [authReady, uid]);
+
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+    if (slipSaveTimer.current) clearTimeout(slipSaveTimer.current);
+  }, []);
 
   function bumpSession() { sessionRef.current += 1; setAnalysisSession(sessionRef.current); }
-  function refreshPicks() { setPicks(loadPicks()); }
-  function commitSlip(next: SlipLeg[]) { slipRef.current = next; setSlip(next); saveSlip(next); }
+
+  function commitSlip(next: SlipLeg[]) {
+    slipRef.current = next;
+    setSlip(next);
+    saveSlip(next);
+    if (uid) {
+      if (slipSaveTimer.current) clearTimeout(slipSaveTimer.current);
+      const snapshot = [...next];
+      slipSaveTimer.current = setTimeout(() => {
+        void saveCloudSlip(uid, snapshot).catch((e) => {
+          console.error('[AppProvider] saveCloudSlip failed:', e);
+        });
+      }, 600);
+    }
+  }
+
   function addLeg(leg: SlipLeg): LegResult {
     const cur = slipRef.current;
     if (cur.some((l) => l.id === leg.id)) return 'duplicate';
@@ -97,9 +181,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
   function removeLeg(id: string) { commitSlip(slipRef.current.filter((l) => l.id !== id)); }
   function clearSlip() { commitSlip([]); }
 
+  function addPickRecord(pick: Pick) {
+    setPicks((prev) => [pick, ...prev.filter((p) => p.id !== pick.id)]);
+    if (uid) {
+      void saveCloudPick(uid, pick).catch(() => {
+        notify('Could not save pick to cloud. Saved locally.');
+        savePick(pick);
+      });
+    } else {
+      savePick(pick);
+    }
+  }
+
+  function patchPickRecord(id: string, patch: Partial<Pick>) {
+    setPicks((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+    if (uid) {
+      void updateCloudPick(uid, id, patch).catch(() => {
+        notify('Could not update pick in cloud.');
+        void refreshPicks();
+      });
+    } else {
+      updatePick(id, patch);
+    }
+  }
+
+  function deletePickRecord(id: string) {
+    setPicks((prev) => prev.filter((p) => p.id !== id));
+    if (uid) {
+      void deleteCloudPick(uid, id).catch(() => {
+        notify('Could not delete pick from cloud.');
+        void refreshPicks();
+      });
+    } else {
+      removePick(id);
+    }
+  }
+
   function setResult(a: Analysis, t: number, r: string, c: string) {
     setAnalysis(a); setThreshold(t); setRaw(r); setCompetitionId(c); setUsedGapFill(false); setAnalyzeError('');
     setSheetOpen(true); bumpSession();
+    void refreshAccount();
   }
 
   async function rerun(gap: GapFacts): Promise<void> {
@@ -110,6 +231,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (session !== sessionRef.current) return;
     setAnalysis(next);
     setUsedGapFill(true);
+    void refreshAccount();
   }
 
   async function analyzeItem(item: MenuItem, cid: string): Promise<boolean> {
@@ -118,6 +240,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setAnalysis(await post({ raw: item.query.raw, threshold, competitionId: cid, query: item.query }));
       setRaw(item.query.raw); setCompetitionId(cid); setUsedGapFill(false);
       setSheetOpen(true); bumpSession();
+      void refreshAccount();
       return true;
     } catch (e) {
       setAnalyzeError(e instanceof Error ? e.message : 'Request failed');
@@ -128,8 +251,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   function savePickNow() {
     if (!analysis) return;
-    savePick({ id: crypto.randomUUID(), analysis, threshold, usedGapFill });
-    refreshPicks();
+    addPickRecord({ id: crypto.randomUUID(), analysis, threshold, usedGapFill });
   }
 
   function addAnalysisToSlip(): LegResult {
@@ -137,12 +259,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const match = analysis.query.home + ' vs ' + analysis.query.away;
     const label = legLabel(analysis);
     return addLeg({ id: match + '|' + label, match, label, probability: analysis.probability });
-  }
-
-  function notify(message: string, undo?: () => void) {
-    if (timer.current) clearTimeout(timer.current);
-    setToast({ message, undo });
-    timer.current = setTimeout(() => setToast(null), 6000);
   }
 
   function openSheet() { setSheetOpen(true); }
@@ -175,7 +291,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     clearAnalysis();
   }
 
-  const value: AppState = { analysis, threshold, raw, competitionId, usedGapFill, analyzeError, picks, slip, setResult, rerun, analyzeItem, refreshPicks, addLeg, removeLeg, clearSlip, savePickNow, addAnalysisToSlip, notify, analysisSession, sheetOpen, formResetKey, openSheet, closeSheet, clearAnalysis, finishSave, finishSlip, finishBoth };
+  const value: AppState = {
+    analysis, threshold, raw, competitionId, usedGapFill, analyzeError, picks, slip,
+    setResult, rerun, analyzeItem, refreshPicks, addPickRecord, patchPickRecord, deletePickRecord,
+    addLeg, removeLeg, clearSlip, savePickNow, addAnalysisToSlip, notify,
+    analysisSession, sheetOpen, formResetKey, openSheet, closeSheet, clearAnalysis, finishSave, finishSlip, finishBoth,
+  };
   return (
     <Ctx.Provider value={value}>
       {children}

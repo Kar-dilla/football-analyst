@@ -3,6 +3,7 @@ import type { LiveMatch, TeamLive } from '@/lib/livefeed';
 import { livePicks } from '@/lib/live';
 import type { LiveItem, LiveState } from '@/lib/live';
 import { getCompetition } from '@/lib/registry';
+import { requireAuth } from '@/lib/serverAuth';
 import type { DailyLeg } from '@/lib/dailySlips';
 
 export const runtime = 'nodejs';
@@ -99,6 +100,8 @@ async function one(m: LiveMatch, cid: string, name: string, f: F): Promise<Daily
 }
 
 export async function POST(req: Request): Promise<Response> {
+  const auth = await requireAuth(req, { requirePro: true, bucket: 'liveScan' });
+  if (!auth.ok) return auth.response;
   try {
     const b = await req.json().catch(() => null);
     if (!isObj(b)) return json({ legs: [], error: 'Invalid request.' }, 400);

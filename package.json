@@ -10,14 +10,17 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
+    "firebase": "^13.5.1",
     "next": "^15",
     "react": "^19",
     "react-dom": "^19",
     "typescript": "^5"
   },
   "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@types/node": "^22",
     "@types/react": "^19",
-    "@types/react-dom": "^19"
+    "@types/react-dom": "^19",
+    "eslint": "^10.17.0"
   }
 }

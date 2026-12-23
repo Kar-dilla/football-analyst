@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import type { Pick } from '@/lib/types';
-import { removePick, updatePick } from '@/lib/store';
 import { useApp } from '@/components/AppProvider';
 import { getCompetition } from '@/lib/registry';
 import { betLabel } from '@/lib/label';
@@ -24,13 +23,13 @@ function age(iso: string): string {
   return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 
-function OddsInput({ pick, onSaved }: { pick: Pick; onSaved: () => void }) {
+function OddsInput({ pick, onPatch }: { pick: Pick; onPatch: (id: string, patch: Partial<Pick>) => void }) {
   const saved = pick.odds !== undefined ? String(pick.odds) : '';
   const [text, setText] = useState(saved);
   const save = () => {
     const v = parseFloat(text);
     if (Number.isFinite(v) && v >= 1.01) {
-      if (v !== pick.odds) { updatePick(pick.id, { odds: v }); onSaved(); }
+      if (v !== pick.odds) { onPatch(pick.id, { odds: v }); }
     } else {
       setText(saved);
     }
@@ -51,23 +50,20 @@ function OddsInput({ pick, onSaved }: { pick: Pick; onSaved: () => void }) {
   );
 }
 
-export default function OpenPicks({ picks, onChange }: { picks: Pick[]; onChange: () => void }) {
-  const { notify } = useApp();
+export default function OpenPicks({ picks }: { picks: Pick[]; onChange?: () => void }) {
+  const { notify, patchPickRecord, deletePickRecord } = useApp();
   const open = picks
     .filter((p) => p.result === undefined)
     .sort((a, b) => b.analysis.createdAt.localeCompare(a.analysis.createdAt));
   const settle = (p: Pick, result: Result) => {
-    updatePick(p.id, { result, settledAt: new Date().toISOString() });
-    onChange();
+    patchPickRecord(p.id, { result, settledAt: new Date().toISOString() });
     notify('Marked ' + result, () => {
-      updatePick(p.id, { result: undefined, settledAt: undefined });
-      onChange();
+      patchPickRecord(p.id, { result: undefined, settledAt: undefined });
     });
   };
   const del = (p: Pick) => {
     if (!window.confirm('Delete this pick?')) return;
-    removePick(p.id);
-    onChange();
+    deletePickRecord(p.id);
   };
   if (open.length === 0) return <EmptyState title="No open picks" body="Save a pick from an analysis and it shows up here until you mark the result." />;
   return (
@@ -91,7 +87,7 @@ export default function OpenPicks({ picks, onChange }: { picks: Pick[]; onChange
               <span className="label">Saved {age(a.createdAt)}</span>
               {p.usedGapFill && <span className="badge">Used extra info</span>}
             </div>
-            <OddsInput pick={p} onSaved={onChange} />
+            <OddsInput pick={p} onPatch={patchPickRecord} />
             <div className="row" style={{ flexWrap: 'nowrap' }}>
               {RESULTS.map(([r, label, color]) => (
                 <button key={r} type="button" className="btn secondary" style={{ flex: 1, minWidth: 0, ...(color ? { borderColor: color, color } : {}) }} onClick={() => settle(p, r)}>{label}</button>

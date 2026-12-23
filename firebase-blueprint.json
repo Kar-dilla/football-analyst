@@ -1,0 +1,208 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Account profile, role, and subscription plan for a registered Football Analyst user. Contains PII (email); readable only by owner or admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified user email address (PII).",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["free", "pro"],
+          "description": "Subscription tier. Defaults to 'free' for regular users; only admins can modify."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"],
+          "description": "Access role. Defaults to 'user'; only bootstrapped admin or existing admin can hold 'admin'."
+        },
+        "bankroll": {
+          "type": "number",
+          "description": "Optional bankroll balance in user currency."
+        },
+        "unitSize": {
+          "type": "number",
+          "description": "Optional default stake unit size."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when account was created (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when account was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "plan", "role", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Cloud-synced bookmaker line preferences, threshold settings, default league, and bankroll prefs.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "allowed": {
+          "type": "object",
+          "description": "Allowed line ranges for goals, firsthalf, secondhalf, corners, cards."
+        },
+        "maxPct": {
+          "type": "number",
+          "description": "Maximum probability percentage filter (50-100)."
+        },
+        "defaultLeague": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "bankroll": {
+          "type": "number",
+          "description": "Optional bankroll balance."
+        },
+        "unitSize": {
+          "type": "number",
+          "description": "Optional default unit size."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "allowed", "maxPct", "updatedAt"]
+    },
+    "SavedPick": {
+      "title": "SavedPick",
+      "description": "A user-saved pre-match or live football pick with analysis snapshot, odds taken, and outcome.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pickId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "threshold": {
+          "type": "number",
+          "description": "Probability threshold (0..1) active when pick was saved."
+        },
+        "usedGapFill": {
+          "type": "boolean"
+        },
+        "odds": {
+          "type": "number",
+          "description": "Optional bookmaker decimal odds taken (1.01..1000)."
+        },
+        "result": {
+          "type": "string",
+          "enum": ["won", "lost", "void"]
+        },
+        "settledAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "analysis": {
+          "type": "object",
+          "description": "Analysis snapshot object (query, tier, base, probability, drivers, flags, etc.)."
+        },
+        "live": {
+          "type": "object",
+          "description": "Optional live match state snapshot when pick was saved in-play."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "pickId", "threshold", "usedGapFill", "analysis", "createdAt", "updatedAt"]
+    },
+    "UserSlip": {
+      "title": "UserSlip",
+      "description": "The user's active bet slip containing up to 30 legs.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "legs": {
+          "type": "array",
+          "description": "Bounded list of up to 30 slip legs."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "legs", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Read-only admin membership marker document.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": ["enabled"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile containing email (PII), role, and subscription plan."
+    },
+    "/users/{userId}/settings/{settingsId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Owner-only preferences document (e.g. /preferences)."
+    },
+    "/users/{userId}/picks/{pickId}": {
+      "schema": { "$ref": "#/entities/SavedPick" },
+      "description": "Owner-only saved picks subcollection."
+    },
+    "/users/{userId}/slip/{slipId}": {
+      "schema": { "$ref": "#/entities/UserSlip" },
+      "description": "Owner-only active slip document (e.g. /current)."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Server-managed admin registry (read-only for self/admin, writes blocked from clients)."
+    }
+  }
+}

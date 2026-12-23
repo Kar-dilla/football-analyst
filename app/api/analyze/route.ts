@@ -1,4 +1,5 @@
 import { analyze } from '@/lib/orchestrate';
+import { requireAuth } from '@/lib/serverAuth';
 import type { GapFacts, MarketKind, ParsedQuery } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -12,7 +13,7 @@ const fail = (e: unknown): Response => {
   const m = e instanceof Error ? e.message : '';
   const err = (error: string, status: number) => json({ error }, status);
   if (m.startsWith('MISSING_KEY:'))
-    return err(`Server setup incomplete: ${m.slice(12).trim()} is not set in the Vercel environment variables.`, 500);
+    return err(`Server setup incomplete: ${m.slice(12).trim()} is not configured.`, 500);
   if (m.includes('HTTP_429')) return err('Too many requests right now. Wait a minute and try again shortly.', 429);
   if (m.includes('HTTP_')) return err('A data service is unavailable. Try again shortly.', 502);
   if (m.startsWith('NO_DATA'))
@@ -47,6 +48,8 @@ const presetOf = (v: unknown): ParsedQuery | null => {
 };
 
 export async function POST(req: Request): Promise<Response> {
+  const auth = await requireAuth(req, { bucket: 'analysis' });
+  if (!auth.ok) return auth.response;
   const b = (await req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!b || typeof b !== 'object' || Array.isArray(b)) return bad();
   const pq = b.query === undefined || b.query === null ? undefined : presetOf(b.query);

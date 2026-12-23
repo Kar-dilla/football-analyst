@@ -1,4 +1,5 @@
 import { fetchLive } from '@/lib/livefeed';
+import { checkIpRateLimit } from '@/lib/rateLimit';
 import { getCompetition } from '@/lib/registry';
 
 export const runtime = 'nodejs';
@@ -10,6 +11,8 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 export async function GET(req: Request): Promise<Response> {
+  const limited = checkIpRateLimit(req, 'livefeed', 30);
+  if (!limited.ok) return limited.response;
   try {
     const q = new URL(req.url).searchParams;
     const comp = (q.get('comp') ?? '').trim();

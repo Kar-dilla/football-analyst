@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import AuthGateBanner from '@/components/AuthGateBanner';
 import DailySlips from '@/components/DailySlips';
 import LiveSlips from '@/components/LiveSlips';
 import { PageHeader, Section } from '@/components/ui';
@@ -17,6 +18,9 @@ export default function SlipsPage() {
   return (
     <main>
       <PageHeader eyebrow="Slips" title="Slips" />
+      <div style={{ marginBottom: 12 }}>
+        <AuthGateBanner message="Sign in with Google to scan Daily slips. Live slips require a Pro plan." />
+      </div>
       <div role="group" aria-label="Slip type" style={{ display: 'flex', gap: 4, padding: 4, margin: '0 0 12px', borderRadius: 12, border: '1px solid rgba(128,128,128,0.35)' }}>
         {OPTIONS.map(({ id, label }) => (
           <button

@@ -1,3 +1,4 @@
+import { requireInternalAccess } from '@/lib/internalGuard';
 import type { MatchData, ParsedQuery } from '@/lib/types';
 import { cornersCardsModel } from '@/lib/models/cornersCards';
 import { poissonOver } from '@/lib/models/poisson';
@@ -30,7 +31,8 @@ const DATA: MatchData = {
 const q = (p: Partial<ParsedQuery>): MatchData => ({ ...DATA, query: { ...DATA.query, ...p } });
 
 export async function GET(req: Request): Promise<Response> {
-  if (process.env.VERCEL) return new Response('Not found', { status: 404 });
+  const denied = await requireInternalAccess(req);
+  if (denied) return denied;
   void req;
   const corners = cornersCardsModel(q({ market: 'corners_ou', side: 'over', line: 8.5 }));
   const cards = cornersCardsModel(q({ market: 'cards_ou', side: 'over', line: 3.5 }));

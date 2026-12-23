@@ -1,3 +1,4 @@
+import { requireInternalAccess } from '@/lib/internalGuard';
 import { db } from '@/lib/supabase';
 
 export const dynamic = 'force-dynamic';
@@ -11,8 +12,9 @@ function clean(message: string): string {
   return out;
 }
 
-export async function GET() {
-  if (process.env.VERCEL) return new Response('Not found', { status: 404 });
+export async function GET(req: Request) {
+  const denied = await requireInternalAccess(req);
+  if (denied) return denied;
   try {
     const client = db();
     const count = await client.from('suggested_legs').select('*', { count: 'exact', head: true });

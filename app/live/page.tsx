@@ -4,9 +4,11 @@ import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react';
 import type { TeamLive } from '@/lib/livefeed';
 import { allCompetitions } from '@/lib/registry';
 import { loadSettings } from '@/lib/settings';
-import { loadPicks, savePick } from '@/lib/store';
 import { buildLivePick, parseLiveLabel } from '@/lib/liveLabel';
+import { apiFetch } from '@/lib/apiFetch';
+import { useAuth } from '@/components/AuthProvider';
 import { useApp } from '@/components/AppProvider';
+import AuthGateBanner from '@/components/AuthGateBanner';
 import LeaguePicker from '@/components/LeaguePicker';
 import LiveStats from '@/components/LiveStats';
 import OddsCheck from '@/components/OddsCheck';
@@ -37,7 +39,8 @@ const ROW = { width: '100%', minHeight: 52, display: 'flex', alignItems: 'center
 const noEnter = (e: KeyboardEvent<HTMLElement>) => { if (e.key === 'Enter') e.preventDefault(); };
 
 export default function LivePage() {
-  const { addLeg, notify, refreshPicks } = useApp();
+  const { refreshAccount } = useAuth();
+  const { addLeg, addPickRecord, picks, notify } = useApp();
   const [league, setLeague] = useState('');
   const [match, setMatch] = useState('');
   const [f, setF] = useState(INIT);
@@ -138,12 +141,13 @@ export default function LivePage() {
       const body: Record<string, unknown> = { match: match.trim(), competitionId: league, state: live ? { ...st, stats: live.stats } : st, allowedGoals: loadSettings().allowed.goals, minFairOdds: parseFair(minFair) };
       if (mine.trim()) body.mine = mine.trim();
       if (limit < 100) body.maxProbability = limit / 100;
-      const r = await fetch('/api/live', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const r = await apiFetch('/api/live', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = await r.json().catch(() => null);
       if (!r.ok || !data || data.error) throw new Error((data && data.error) || `Request failed (${r.status})`);
       const out = data as LiveResult;
       const names = splitMatch(match);
       setRes(out);
+      void refreshAccount();
       setSent(names ? { home: names[0], away: names[1], comp: league, state: st, stats: live ? live.stats : null, pressure: out.pressure ?? null, modelVersion: out.modelVersion } : null);
       setAt(new Date().toTimeString().slice(0, 8));
       setUsed({ match: match.trim(), minute: st.minute, home: live ? live.home : '' });
@@ -166,10 +170,9 @@ export default function LivePage() {
     const pick = buildLivePick({ home: sent.home, away: sent.away, competitionId: sent.comp, label: p.label, group: p.group, probability: p.probability, fairOdds: p.fairOdds, state: sent.state, stats: sent.stats ?? undefined, pressure: sent.pressure, modelVersion: sent.modelVersion });
     if (!pick) return;
     const q = pick.analysis.query;
-    const dup = loadPicks().some((x) => x.result === undefined && !!x.live && x.analysis.query.home === q.home && x.analysis.query.away === q.away && x.analysis.query.market === q.market && x.analysis.query.side === q.side && x.analysis.query.line === q.line);
+    const dup = picks.some((x) => x.result === undefined && !!x.live && x.analysis.query.home === q.home && x.analysis.query.away === q.away && x.analysis.query.market === q.market && x.analysis.query.side === q.side && x.analysis.query.line === q.line);
     if (dup) return notify('Already saved. Check Log > Open.');
-    savePick(pick);
-    refreshPicks();
+    addPickRecord(pick);
     notify('Live pick saved. Find it in Log > Open.');
   }
 
@@ -202,6 +205,7 @@ export default function LivePage() {
     <main>
       <PageHeader eyebrow="Live" title="Live picks" subtitle="Reprices the bets for the rest of the match." />
       <div className="stack">
+        <AuthGateBanner />
         <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); run(); }}>
           <div className="card stack">
             <Field label="League">

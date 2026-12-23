@@ -1,3 +1,4 @@
+import { requireInternalAccess } from '@/lib/internalGuard';
 import { computeFlags } from '@/lib/flags';
 import { buildNeeds } from '@/lib/needs';
 import { parseQuery } from '@/lib/parse';
@@ -22,7 +23,8 @@ function makeSample(): MatchData {
 }
 
 export async function GET(req: Request): Promise<Response> {
-  if (process.env.VERCEL) return new Response('Not found', { status: 404 });
+  const denied = await requireInternalAccess(req);
+  if (denied) return denied;
   const q = new URL(req.url).searchParams.get('q');
   const sample = makeSample();
   const body: Record<string, unknown> = {
