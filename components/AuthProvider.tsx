@@ -89,8 +89,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshAccount]);
 
   useEffect(() => {
-    void getRedirectResult(auth).catch(() => {
-      setAuthError('Google sign-in could not complete in this browser. All app features work without signing in.');
+    void getRedirectResult(auth).catch((e) => {
+      if (auth.currentUser) return;
+      const code = (e as { code?: string })?.code ?? '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(`This domain (${window.location.hostname}) is not authorized in Firebase Auth. Add it in Firebase Console → Authentication → Settings → Authorized domains.`);
+      } else if (code && code !== 'auth/no-auth-event') {
+        setAuthError(`Google sign-in could not complete (${code}). All app features work without signing in.`);
+      }
     });
   }, []);
 
@@ -98,24 +104,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSigningIn(true);
     setAuthError('');
     try {
-      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-      const isMobile = /Android|iPhone|iPad|iPod|Mobile|MiuiBrowser|WebView/i.test(ua);
-      if (isMobile) {
-        await signInWithRedirect(auth, googleProvider);
-        return;
-      }
       await signInWithPopup(auth, googleProvider);
     } catch (e) {
       const code = (e as { code?: string })?.code ?? '';
-      if (code === 'auth/popup-blocked') {
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
         try {
           await signInWithRedirect(auth, googleProvider);
           return;
-        } catch {
-          setAuthError('Pop-up blocked in this browser. You can keep using the app without signing in.');
+        } catch (redirectErr) {
+          const rCode = (redirectErr as { code?: string })?.code ?? '';
+          setAuthError(`Pop-up blocked in this browser${rCode ? ` (${rCode})` : ''}. Allow pop-ups for this site and try again.`);
         }
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(`Domain "${host}" isn't authorized for Google Sign-In yet. Add it in Firebase Console → Authentication → Settings → Authorized domains.`);
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError('Google Sign-In is disabled in Firebase Console. Enable Google under Authentication → Sign-in method.');
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Network error during sign-in. Check your connection and try again.');
       } else if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-        setAuthError('Sign-in failed in this browser. You can keep using the app without signing in.');
+        setAuthError(`Sign-in failed${code ? ` (${code})` : ''}. You can keep using all app features without signing in.`);
       }
     } finally {
       setSigningIn(false);

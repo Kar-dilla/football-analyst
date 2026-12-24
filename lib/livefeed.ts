@@ -5,15 +5,30 @@ import { getCompetition } from '@/lib/registry';
 export { espnSlug };
 
 export interface LiveMatch { home: string; away: string; state: 'pre' | 'in' | 'post'; minute: number | null; homeGoals: number; awayGoals: number; homeReds: number | null; awayReds: number | null; stats: { home: TeamLive; away: TeamLive } | null }
+export interface ScoreboardResult {
+  home: string;
+  away: string;
+  state: 'pre' | 'in' | 'post';
+  minute: number | null;
+  displayClock: string;
+  statusDetail: string;
+  homeGoals: number;
+  awayGoals: number;
+  htHome: number | null;
+  htAway: number | null;
+  totalCorners: number | null;
+  totalCards: number | null;
+}
 export interface Fixture { home: string; away: string; kickoff: string }
 export interface TeamLive { shots: number | null; shotsOnTarget: number | null; corners: number | null; possession: number | null; fouls: number | null; yellows: number | null }   // possession is a percent 0-100
 
 // Loose shape of ESPN's unofficial JSON: every field is optional and re-checked at runtime.
 interface Team { id?: unknown; displayName?: unknown }
-interface Side { homeAway?: unknown; score?: unknown; team?: Team; statistics?: unknown }
+interface Linescore { value?: unknown; displayValue?: unknown }
+interface Side { homeAway?: unknown; score?: unknown; team?: Team; statistics?: unknown; linescores?: unknown }
 interface Detail { redCard?: unknown; yellowCard?: unknown; type?: { text?: unknown }; team?: Team }
 interface Comp { competitors?: unknown; details?: unknown }
-interface Ev { status?: { displayClock?: unknown; type?: { state?: unknown; description?: unknown } }; competitions?: unknown }
+interface Ev { status?: { displayClock?: unknown; type?: { state?: unknown; description?: unknown; shortDetail?: unknown } }; competitions?: unknown }
 
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -43,6 +58,22 @@ function redsOf(comp: Comp, h: Side, a: Side): [number | null, number | null] {
     else if (key === String(a.team?.id)) ar++;
   }
   return [hr, ar];
+}
+
+function totalCardsOf(comp: Comp): number | null {
+  if (!Array.isArray(comp.details)) return null;
+  let count = 0;
+  for (const d of comp.details as Detail[]) {
+    const text = String(d?.type?.text ?? '');
+    if (d?.yellowCard === true || d?.redCard === true || /yellow card|red card/i.test(text)) count++;
+  }
+  return count;
+}
+
+function halfScoreOf(side: Side): number | null {
+  if (!Array.isArray(side.linescores) || side.linescores.length === 0) return null;
+  const first = side.linescores[0] as Linescore | undefined;
+  return num(first?.value ?? first?.displayValue);
 }
 
 function teamLive(side: Side, details: unknown): TeamLive {
@@ -95,6 +126,44 @@ function parse(data: unknown): LiveMatch[] {
   return out;
 }
 
+function parseResults(data: unknown): ScoreboardResult[] {
+  const out: ScoreboardResult[] = [];
+  for (const raw of arr((data as { events?: unknown } | null)?.events)) {
+    try {
+      const ev = raw as Ev;
+      const s = ev?.status?.type?.state;
+      if (s !== 'pre' && s !== 'in' && s !== 'post') continue;
+      const state = s as ScoreboardResult['state'];
+      const comp = arr(ev.competitions)[0] as Comp | undefined;
+      const sides = arr(comp?.competitors) as Side[];
+      const h = sides.find((x) => x?.homeAway === 'home');
+      const a = sides.find((x) => x?.homeAway === 'away');
+      const home = str(h?.team?.displayName);
+      const away = str(a?.team?.displayName);
+      if (!comp || !h || !a || !home || !away) continue;
+      const hc = teamLive(h, comp.details).corners;
+      const ac = teamLive(a, comp.details).corners;
+      out.push({
+        home,
+        away,
+        state,
+        minute: minuteOf(ev),
+        displayClock: str(ev.status?.displayClock),
+        statusDetail: str(ev.status?.type?.shortDetail ?? ev.status?.type?.description),
+        homeGoals: num(h.score) ?? 0,
+        awayGoals: num(a.score) ?? 0,
+        htHome: halfScoreOf(h),
+        htAway: halfScoreOf(a),
+        totalCorners: hc !== null && ac !== null ? hc + ac : null,
+        totalCards: totalCardsOf(comp),
+      });
+    } catch {
+      // skip a malformed event
+    }
+  }
+  return out;
+}
+
 async function fetchScoreboard(slug: string, date?: string): Promise<unknown> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 6000);
@@ -113,6 +182,17 @@ export async function fetchLive(competitionId: string, includeAll?: boolean): Pr
   try {
     const data = await getOrSet<unknown>('espn:' + slug, 20000, () => fetchScoreboard(slug));
     return parse(data).filter((m) => includeAll || m.state === 'in');
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchScoreboardResults(competitionId: string, ymdDate: string): Promise<ScoreboardResult[]> {
+  const slug = espnSlug(competitionId) ?? '';
+  if (!slug || !/^\d{8}$/.test(ymdDate)) return [];
+  try {
+    const data = await getOrSet<unknown>(`espn:${slug}:${ymdDate}`, 60000, () => fetchScoreboard(slug, ymdDate));
+    return parseResults(data);
   } catch {
     return [];
   }

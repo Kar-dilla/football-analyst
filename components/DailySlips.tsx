@@ -11,6 +11,8 @@ import { useApp } from '@/components/AppProvider';
 import { apiFetch } from '@/lib/apiFetch';
 import { fetchPrices, priceKey } from '@/lib/pricesClient';
 import type { Price } from '@/lib/pricesClient';
+import { resultKey } from '@/lib/settleLeg';
+import type { LegOutcome } from '@/lib/settleLeg';
 import { DAILY_KEY, loadStored, saveStored } from '@/lib/slipStore';
 import { EmptyState, Notice, Stat } from '@/components/ui';
 
@@ -150,10 +152,13 @@ export default function DailySlips() {
   const [editVal, setEditVal] = useState('');
   const [pricing, setPricing] = useState(false);
   const [checkingNews, setCheckingNews] = useState(false);
+  const [results, setResults] = useState<Record<string, LegOutcome>>({});
+  const [checkingResults, setCheckingResults] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const cancelled = useRef(false);
   const ctl = useRef<AbortController | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoCheckedAt = useRef<number>(0);
   const seen = useRef(form);
   const scannable = allCompetitions().filter((c) => espnSlug(c.id));
 
@@ -196,6 +201,119 @@ export default function DailySlips() {
     const t = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(t);
   }, []);
+
+  function displayedLegs(targetScan: Scan | null, allLegs: DailyLeg[]): DailyLeg[] {
+    if (!targetScan) return [];
+    const out: DailyLeg[] = [];
+    const seenKeys = new Set<string>();
+    const push = (l: DailyLeg) => {
+      const k = resultKey(l);
+      if (seenKeys.has(k)) return;
+      seenKeys.add(k);
+      out.push(l);
+    };
+    const mode = targetScan.filters.rankMode ?? 'safe';
+    const margin = targetScan.filters.estMargin ?? DEFAULT_EST_MARGIN;
+    for (const l of topSinglesOf(allLegs, mode, margin, 5)) push(l);
+    for (const s of targetScan.slips) for (const l of s.legs) push(l);
+    for (const s of targetScan.drawSlips) for (const l of s.legs) push(l);
+    return out;
+  }
+
+  async function checkResults(targetScan: Scan | null = scan, allLegs: DailyLeg[] = saved.legs, silent = false) {
+    const legs = displayedLegs(targetScan, allLegs);
+    if (legs.length === 0) return;
+    setCheckingResults(true);
+    try {
+      const res = await apiFetch('/api/results', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ legs }),
+      });
+      if (!res.ok) {
+        if (!silent) setMsg('Could not check results right now. Try again in a moment.');
+        return;
+      }
+      const j = (await res.json()) as { results?: Record<string, LegOutcome> };
+      const map = j.results ?? {};
+      setResults((prev) => ({ ...prev, ...map }));
+      if (!silent) {
+        const values = Object.values(map);
+        const settled = values.filter((v) => v.status === 'won' || v.status === 'lost' || v.status === 'void').length;
+        const live = values.filter((v) => v.status === 'live').length;
+        if (settled === 0 && live === 0) {
+          setMsg('Checked scores — no finished or live games on these slips yet.');
+        } else {
+          setMsg(`Updated results: ${settled} finished${live ? `, ${live} live` : ''}.`);
+        }
+      }
+    } catch {
+      if (!silent) setMsg('Could not reach the score feed. Try again.');
+    } finally {
+      setCheckingResults(false);
+    }
+  }
+
+  // Automatically check scores once when loading a saved scan with started/past games.
+  useEffect(() => {
+    if (!scan || autoCheckedAt.current === scan.builtAt) return;
+    const legs = displayedLegs(scan, saved.legs);
+    const hasStarted = legs.some((l) => {
+      const ms = Date.parse(l.kickoff);
+      return Number.isFinite(ms) && ms <= Date.now();
+    });
+    const isOld = Date.now() - scan.builtAt > 90 * 60000;
+    if (hasStarted || isOld) {
+      autoCheckedAt.current = scan.builtAt;
+      void checkResults(scan, saved.legs, true);
+    }
+  }, [scan, saved.legs]);
+
+  function outcomeBadge(l: DailyLeg) {
+    const out = results[resultKey(l)];
+    if (!out || out.status === 'pending') return null;
+    const cls = out.status === 'won' ? 'badge ok' : out.status === 'lost' ? 'badge bad' : out.status === 'live' ? 'badge accent' : 'badge';
+    return (
+      <span className={cls} style={{ fontSize: 10, padding: '1px 7px', flex: 'none' }} title={out.detail}>
+        {out.badge}
+      </span>
+    );
+  }
+
+  function outcomeDetail(l: DailyLeg) {
+    const out = results[resultKey(l)];
+    if (!out || !out.detail || out.status === 'pending' || out.status === 'live' || out.status === 'unknown') return null;
+    return <span className="label" style={{ display: 'block', color: out.status === 'won' ? 'var(--ok)' : out.status === 'lost' ? 'var(--bad)' : 'var(--muted)' }}>{out.detail}</span>;
+  }
+
+  function slipSummaryBadge(legs: DailyLeg[]) {
+    let won = 0;
+    let lost = 0;
+    let pushed = 0;
+    let live = 0;
+    for (const l of legs) {
+      const st = results[resultKey(l)]?.status;
+      if (st === 'won') won++;
+      else if (st === 'lost') lost++;
+      else if (st === 'void') pushed++;
+      else if (st === 'live') live++;
+    }
+    const graded = won + lost + pushed;
+    if (graded === 0 && live === 0) return null;
+    if (lost > 0 && graded === legs.length) {
+      return <span className="badge bad" style={{ fontSize: 11, padding: '2px 8px' }}>Lost · {won}/{legs.length - pushed}</span>;
+    }
+    if (lost === 0 && won > 0 && graded === legs.length) {
+      return <span className="badge ok" style={{ fontSize: 11, padding: '2px 8px' }}>Won · {won}/{legs.length - pushed}</span>;
+    }
+    if (lost > 0) {
+      return <span className="badge bad" style={{ fontSize: 11, padding: '2px 8px' }}>{won}W · {lost}L{live ? ` · ${live} live` : ''}</span>;
+    }
+    if (won > 0) {
+      return <span className="badge ok" style={{ fontSize: 11, padding: '2px 8px' }}>{won}/{legs.length} won{live ? ` · ${live} live` : ''}</span>;
+    }
+    return <span className="badge accent" style={{ fontSize: 11, padding: '2px 8px' }}>{live} live</span>;
+  }
 
   // Max legs left at its default (or empty) is sent as "not given", so a custom target above 15 can use 40 legs.
   const toFilters = (offsets: number[], tv: number, win?: { from: string; to: string }): DailyFilters =>
@@ -528,8 +646,8 @@ export default function DailySlips() {
           </div>
 
           <div className="stack" style={{ gap: 6 }}>
-            <div style={FILTER_LABEL}>Chance &amp; target odds</div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+            <div style={FILTER_LABEL}>Chance</div>
+            <div style={GRID2}>
               <label className="stack" style={{ gap: 4 }}>
                 <span className="label">Min %</span>
                 <input className="input" type="number" inputMode="decimal" min={55} max={99} step={1} style={smallInput} value={form.minP} onChange={(e) => set({ minP: e.target.value })} />
@@ -538,26 +656,12 @@ export default function DailySlips() {
                 <span className="label">Max %</span>
                 <input className="input" type="number" inputMode="decimal" min={55} max={99} step={1} style={smallInput} value={form.maxP} onChange={(e) => set({ maxP: e.target.value })} />
               </label>
-              <label className="stack" style={{ gap: 4 }}>
-                <span className="label">Target odds</span>
-                <input className="input" type="number" inputMode="decimal" min={1.5} max={100} step={0.1} placeholder="e.g. 5" style={smallInput} value={form.target} onChange={(e) => set({ target: e.target.value })} />
-              </label>
             </div>
-            {form.target.trim() !== '' && (
-              <div className="row" style={{ gap: 6 }}>
-                <Pill active={form.onlyTarget} onClick={() => set({ onlyTarget: !form.onlyTarget })}>Only show target ~{form.target}</Pill>
-              </div>
-            )}
             {(() => {
               const minPVal = num(form.minP) / 100;
               const maxPVal = num(form.maxP) / 100;
-              const minOddsVal = num(form.minOdds);
-              const maxPossibleFair = Number.isFinite(minPVal) && minPVal > 0 ? 1 / minPVal : 0;
               if (Number.isFinite(minPVal) && Number.isFinite(maxPVal) && minPVal > maxPVal) {
                 return <Notice tone="warn">Min % is higher than Max % — they will be swapped automatically.</Notice>;
-              }
-              if (maxPossibleFair > 0 && Number.isFinite(minOddsVal) && minOddsVal > maxPossibleFair + 0.005) {
-                return <Notice tone="warn">Conflict in Advanced: Min fair odds ({minOddsVal.toFixed(2)}) is higher than possible at Min {Math.round(minPVal * 100)}% (max {maxPossibleFair.toFixed(2)}). Open Advanced to lower it.</Notice>;
               }
               return null;
             })()}
@@ -587,14 +691,10 @@ export default function DailySlips() {
               </div>
 
               <div className="stack" style={{ gap: 6 }}>
-                <div style={FILTER_LABEL}>Slip &amp; odds rules</div>
-                <div style={GRID2}>
+                <div style={FILTER_LABEL}>Slip limits &amp; margin</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                   <label className="stack" style={{ gap: 4 }}>
-                    <span className="label">Min fair odds</span>
-                    <input className="input" type="number" inputMode="decimal" min={1} step={0.01} style={smallInput} value={form.minOdds} onChange={(e) => set({ minOdds: e.target.value })} />
-                  </label>
-                  <label className="stack" style={{ gap: 4 }}>
-                    <span className="label">Est. bookie margin %</span>
+                    <span className="label">Margin %</span>
                     <input className="input" type="number" inputMode="decimal" min={0} max={15} step={0.5} style={smallInput} value={form.estMargin} onChange={(e) => set({ estMargin: e.target.value })} />
                   </label>
                   <label className="stack" style={{ gap: 4 }}>
@@ -602,12 +702,9 @@ export default function DailySlips() {
                     <input className="input" type="number" inputMode="numeric" min={1} max={MAX_LEGS_LIMIT} step={1} style={smallInput} value={form.maxLegs} onChange={(e) => set({ maxLegs: e.target.value })} />
                   </label>
                   <label className="stack" style={{ gap: 4 }}>
-                    <span className="label">Max shared legs</span>
+                    <span className="label">Shared legs</span>
                     <input className="input" type="number" inputMode="numeric" min={0} max={10} step={1} style={smallInput} value={form.shared} onChange={(e) => set({ shared: e.target.value })} />
                   </label>
-                </div>
-                <div className="row" style={{ gap: 6 }}>
-                  <Pill active={form.strictTarget} onClick={() => set({ strictTarget: !form.strictTarget })}>Floor: ≥ target</Pill>
                 </div>
                 <div className="label">Margin % is only used when live bookmaker odds aren&apos;t available.</div>
               </div>
@@ -675,10 +772,44 @@ export default function DailySlips() {
           </div>
         </div>
       </details>
+
+      <div className="stack" style={{ gap: 8 }}>
+        <div style={GRID2}>
+          <label className="stack" style={{ gap: 4 }}>
+            <span className="label">My target odds</span>
+            <input className="input" type="number" inputMode="decimal" min={1.5} max={100} step={0.1} placeholder="e.g. 5" style={smallInput} value={form.target} onChange={(e) => set({ target: e.target.value })} />
+          </label>
+          <label className="stack" style={{ gap: 4 }}>
+            <span className="label">Min odds per leg</span>
+            <input className="input" type="number" inputMode="decimal" min={1} step={0.01} placeholder="e.g. 1.10" style={smallInput} value={form.minOdds} onChange={(e) => set({ minOdds: e.target.value })} />
+          </label>
+        </div>
+        {form.target.trim() !== '' && (
+          <div className="row" style={{ gap: 6 }}>
+            <Pill active={form.onlyTarget} onClick={() => set({ onlyTarget: !form.onlyTarget })}>Only show target ~{form.target}</Pill>
+            <Pill active={form.strictTarget} onClick={() => set({ strictTarget: !form.strictTarget })}>Floor: ≥ target</Pill>
+          </div>
+        )}
+        {(() => {
+          const minPVal = num(form.minP) / 100;
+          const minOddsVal = num(form.minOdds);
+          const maxPossibleFair = Number.isFinite(minPVal) && minPVal > 0 ? 1 / minPVal : 0;
+          if (maxPossibleFair > 0 && Number.isFinite(minOddsVal) && minOddsVal > maxPossibleFair + 0.005) {
+            return <Notice tone="warn">Min odds per leg ({minOddsVal.toFixed(2)}) is higher than possible at Min {Math.round(minPVal * 100)}% (max {maxPossibleFair.toFixed(2)}). Lower it or lower Min % in Filters.</Notice>;
+          }
+          return null;
+        })()}
+      </div>
+
       <div className="row">
         <button type="button" className="btn" disabled={!!progress} onClick={run}>{buildLabel}</button>
         {scan && !progress && <button type="button" className="btn ghost" onClick={run}>Refresh</button>}
         {hasGames && !progress && <button type="button" className="btn ghost" onClick={rebuild}>Rebuild</button>}
+        {scan && hasGames && !progress && (
+          <button type="button" className="btn ghost" disabled={checkingResults} onClick={() => void checkResults()}>
+            {checkingResults ? 'Checking…' : 'Check results'}
+          </button>
+        )}
         {progress && <button type="button" className="btn ghost" onClick={cancel}>Cancel</button>}
       </div>
       {progress && <div className="muted">Scanning {progress.n} of {progress.m} leagues{progress.k > 1 ? `, day ${progress.d} of ${progress.k}` : ''}... {progress.found} matches found</div>}
@@ -718,8 +849,10 @@ export default function DailySlips() {
                       <div className="row" style={{ gap: 6, marginBottom: 2 }}>
                         <span className="label">{l.match}</span>
                         <span className={badgeCls} style={{ fontSize: 10, padding: '1px 6px' }}>{conf.label}</span>
+                        {outcomeBadge(l)}
                       </div>
                       <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
+                      {outcomeDetail(l)}
                       <div className="label">
                         {Math.round(l.probability * 100)}% · Fair {fair.toFixed(2)} · {info.real ? `Book ${info.odd.toFixed(2)}` : `Est ${info.odd.toFixed(2)}`}
                         {info.real && (
@@ -762,7 +895,10 @@ export default function DailySlips() {
             <>
               <div className="row" style={{ justifyContent: 'space-between' }}>
                 <span className="h2">Target ~{s.target}</span>
-                <span className="badge">{s.legs.length} {s.legs.length === 1 ? 'leg' : 'legs'}</span>
+                <div className="row" style={{ gap: 6 }}>
+                  {slipSummaryBadge(s.legs)}
+                  <span className="badge">{s.legs.length} {s.legs.length === 1 ? 'leg' : 'legs'}</span>
+                </div>
               </div>
               <div className="row" style={{ gap: 24, flexWrap: 'wrap' }}>
                 {(() => {
@@ -813,8 +949,12 @@ export default function DailySlips() {
                   return (
                     <div key={l.match + l.label} style={ROW}>
                       <div style={{ minWidth: 0 }}>
-                        <div className="label">{l.match}</div>
+                        <div className="row" style={{ gap: 6, marginBottom: 2 }}>
+                          <span className="label">{l.match}</span>
+                          {outcomeBadge(l)}
+                        </div>
                         <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
+                        {outcomeDetail(l)}
                         {(l.newsNote || l.shift || l.referee) && (
                           <div className="label" style={{ color: 'var(--muted)' }}>
                             {typeof l.shift === 'number' && Math.abs(l.shift) >= 0.005 ? `News ${l.shift > 0 ? '+' : '−'}${Math.round(Math.abs(l.shift) * 100)}%: ${l.newsNote ?? 'adjusted'}` : l.newsNote ? `News: ${l.newsNote}` : ''}
@@ -892,7 +1032,10 @@ export default function DailySlips() {
                 <>
                   <div className="row" style={{ justifyContent: 'space-between' }}>
                     <span className="h2">All draws</span>
-                    <span className="badge">{s.legs.length} {s.legs.length === 1 ? 'leg' : 'legs'}</span>
+                    <div className="row" style={{ gap: 6 }}>
+                      {slipSummaryBadge(s.legs)}
+                      <span className="badge">{s.legs.length} {s.legs.length === 1 ? 'leg' : 'legs'}</span>
+                    </div>
                   </div>
                   <div className="row" style={{ gap: 24 }}>
                     <Stat label="Total odds" value={s.odds.toFixed(2)} />
@@ -905,8 +1048,12 @@ export default function DailySlips() {
                     {s.legs.map((l) => (
                       <div key={l.match + l.label} style={ROW}>
                         <div style={{ minWidth: 0 }}>
-                          <div className="label">{l.match}</div>
+                          <div className="row" style={{ gap: 6, marginBottom: 2 }}>
+                            <span className="label">{l.match}</span>
+                            {outcomeBadge(l)}
+                          </div>
                           <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
+                          {outcomeDetail(l)}
                         </div>
                         <span className="num" style={{ fontWeight: 700, textAlign: 'right' }}>{Math.round(l.probability * 100)}%</span>
                       </div>
