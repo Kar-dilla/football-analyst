@@ -18,6 +18,10 @@ export interface DailyLeg {
   sampleSize?: number;
   tier?: string;
   hasStrengths?: boolean;
+  referee?: string;
+  newsNote?: string;
+  shift?: number;
+  newsChecked?: boolean;
   label: string;
   probability: number;
   minute?: number;

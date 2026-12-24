@@ -133,10 +133,24 @@ export async function getRecentEvents(team: string): Promise<{ goalMinutes: numb
   }
 }
 
+const MAX_DAILY_LINEUP_LOOKUPS = 12;
+const lineupQuota = new Map<string, number>();
+
+function takeLineupQuota(): boolean {
+  const today = new Date().toISOString().slice(0, 10);
+  const used = lineupQuota.get(today) ?? 0;
+  if (used >= MAX_DAILY_LINEUP_LOOKUPS) return false;
+  if (lineupQuota.size > 4) lineupQuota.clear();
+  lineupQuota.set(today, used + 1);
+  return true;
+}
+
 export async function getLineupsAndInjuries(fixture: { home: string; away: string }): Promise<{ injuries: string[]; expectedLineup: string[] } | null> {
+  if (!process.env.API_FOOTBALL_KEY) return null;
   const key = `af:lineups:${fixture.home.trim().toLowerCase()}:${fixture.away.trim().toLowerCase()}`;
   try {
     return await getOrSet<Gap | null>(key, 2 * H, async () => {
+      if (!takeLineupQuota()) return null;
       const id = await teamId(fixture.home);
       if (id === null) return null;
       const next = await call(`/fixtures?team=${id}&next=1`, `af:next:${id}`, 2 * H);

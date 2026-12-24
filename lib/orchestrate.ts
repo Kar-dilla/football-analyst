@@ -6,6 +6,7 @@ import { loadIntlTeamStats, loadIntlLeagueAvg } from '@/lib/sources/intl';
 import { getFixtures, getTable } from '@/lib/sources/fd';
 import { getLineupsAndInjuries, getRecentEvents } from '@/lib/sources/apifootball';
 import { tavilySearch } from '@/lib/sources/tavily';
+import { searchMatchContextWithGemini } from '@/lib/gemini';
 import { goalsModel } from '@/lib/models/goals';
 import { halvesModel } from '@/lib/models/halves';
 import { cornersCardsModel } from '@/lib/models/cornersCards';
@@ -55,17 +56,20 @@ async function fetchMatch(query: ParsedQuery, competition: Competition, skipNews
   const wantTable = !national && (competition.tier === 'A' || competition.tier === 'B');
   const wantFx = !national || !!competition.fdCode;
   const wantStr = competition.type === 'club' && !!competition.csvPath;
-  const [fxH, fxA, table, news, lu, evH, evA, str] = await Promise.all([
+  const wantRef = competition.type === 'club' && !!competition.csvPath && !competition.csvPath.startsWith('new/');
+  const [fxH, fxA, table, news, lu, evH, evA, str, refName] = await Promise.all([
     wantFx ? getFixtures(competition, h) : Promise.resolve(null),
     wantFx ? getFixtures(competition, a) : Promise.resolve(null),
     wantTable ? getTable(competition) : Promise.resolve(null),
-    // skipNews: no Tavily call at all, empty news list
+    // skipNews: no Tavily/lineups call at all during fast bulk scan; Stage 2 & Analyze fetch full news + lineups
     skipNews ? Promise.resolve([] as Awaited<ReturnType<typeof tavilySearch>>) : tavilySearch(`${h} vs ${a} team news injuries`),
-    getLineupsAndInjuries({ home: h, away: a }),
+    skipNews ? Promise.resolve(null) : getLineupsAndInjuries({ home: h, away: a }),
     ev ? getRecentEvents(h) : Promise.resolve(null),
     ev ? getRecentEvents(a) : Promise.resolve(null),
     wantStr && home && away ? loadStrengths(competition, home.name, away.name) : Promise.resolve(null),
+    wantRef ? loadFixtureReferee(competition, home?.name ?? h, away?.name ?? a) : Promise.resolve(null),
   ]);
+  const referee = refName ? await loadReferee(statsComp, refName) : null;
   if (!home) missing.push('home stats', 'No stats found for ' + h);
   if (!away) missing.push('away stats', 'No stats found for ' + a);
   if (!leagueAvg) missing.push('league averages');
@@ -83,23 +87,37 @@ async function fetchMatch(query: ParsedQuery, competition: Competition, skipNews
   // both teams have fixture data but no shared upcoming day -> any news is probably about a past match
   const today = new Date().toISOString().slice(0, 10);
   const upcoming = (xs: string[]) => xs.map(dayOf).filter((d) => d >= today);
-  let newsOut = news;
-  if (fxH && fxA && fxH.length > 0 && fxA.length > 0) {
-    const up = upcoming(fxH);
-    if (!upcoming(fxA).some((d) => up.includes(d))) {
-      missing.push('No scheduled match between these teams in the next 14 days; any news found may be outdated');
-      newsOut = [];
-    }
+  const noSharedUpcoming = !!(fxH && fxA && fxH.length > 0 && fxA.length > 0 && !upcoming(fxA).some((d) => upcoming(fxH).includes(d)));
+
+  let geminiCtx: { news: string[]; referee: string | null; sources: string[] } | null = null;
+  if (!skipNews && !noSharedUpcoming && process.env.GEMINI_API_KEY && (news.length === 0 || (wantRef && !refName))) {
+    geminiCtx = await searchMatchContextWithGemini(home.name, away.name, competition.name, {
+      needNews: news.length === 0,
+      needReferee: wantRef && !refName,
+    });
   }
+
+  let resolvedRef = referee;
+  const fallbackRefName = !refName ? geminiCtx?.referee ?? null : null;
+  if (!resolvedRef && fallbackRefName) {
+    resolvedRef = await loadReferee(statsComp, fallbackRefName);
+  }
+
+  let newsOut = news.length > 0 ? news : (geminiCtx?.news ?? []);
+  if (noSharedUpcoming) {
+    missing.push('No scheduled match between these teams in the next 14 days; any news found may be outdated');
+    newsOut = [];
+  }
+  const lateNews = fallbackRefName && !resolvedRef ? [`Appointed referee: ${fallbackRefName}`] : [];
   const pos = (t: string) => table?.rows.find((r) => sameTeam(r.team, t))?.pos;
   const [hp, ap] = [pos(h), pos(a)];
   const data: MatchData = {
-    query, competition, home: withEvents(home, evH), away: withEvents(away, evA), leagueAvg, referee: null,
+    query, competition, home: withEvents(home, evH), away: withEvents(away, evA), leagueAvg, referee: resolvedRef,
     fixtureDates: { home: fxH ?? [], away: fxA ?? [] },
     table: table && hp !== undefined && ap !== undefined ? { homePos: hp, awayPos: ap, size: table.size } : undefined,
     news: newsOut,
     // weather: '' only satisfies the GapFacts type; an auto-fetched gap has no weather
-    gap: lu ? { injuries: lu.injuries, expectedLineup: lu.expectedLineup, weather: '', lateNews: [] } : undefined,
+    gap: lu || lateNews.length > 0 ? { injuries: lu?.injuries ?? [], expectedLineup: lu?.expectedLineup ?? [], weather: '', lateNews } : undefined,
     missing,
   };
   if (str) data.strengths = str;
@@ -153,10 +171,8 @@ export async function analyze(raw: string, threshold: number, gap?: GapFacts, co
     data.referee = await loadReferee(statsCompOf.get(data) ?? competition, gap.referee);
     if (!data.referee) data.missing.push('referee');
   } else if (!data.referee) {
-    // no referee typed by the user: use the one appointed in fixtures.csv, if any
     const name = await loadFixtureReferee(competition, data.query.home, data.query.away);
     if (name) data.referee = await loadReferee(statsCompOf.get(data) ?? competition, name);
-    console.log('[referee]', name ?? 'none');
   }
   const base = runModel(data);
   if (!base) throw new Error('NO_DATA: not enough data for this market (' + market + '). Corners and cards need a league with full stats; early-goal and first-half-sub markets need API-Football data for the current season.');

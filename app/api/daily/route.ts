@@ -101,6 +101,7 @@ export async function POST(req: Request) {
               competitionId, competitionName: competition.name,
               label: 'Draw', probability: d.probability,
               group: d.group, market: d.query.market, side: 'X', line: d.query.line, fairOdds: d.fairOdds,
+              ...(res.referee ? { referee: res.referee } : {}),
             };
           }
         }
@@ -119,6 +120,7 @@ export async function POST(req: Request) {
           label: best.label, probability: best.probability,
           group: best.group, market: best.query.market, side: best.query.side, line: best.query.line, fairOdds: best.fairOdds,
           sampleSize: res.sampleSize, tier: String(res.tier), hasStrengths: res.hasStrengths,
+          ...(res.referee ? { referee: res.referee } : {}),
         };
       } catch {
         return null;
