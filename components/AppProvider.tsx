@@ -8,13 +8,18 @@ import type { SlipLeg } from '@/lib/slip';
 import { useAuth } from '@/components/AuthProvider';
 import { apiFetch } from '@/lib/apiFetch';
 import {
+  deleteCloudMonitored,
   deleteCloudPick,
+  loadCloudMonitored,
   loadCloudPicks,
   loadCloudSlip,
+  saveCloudMonitored,
   saveCloudPick,
   saveCloudSlip,
   updateCloudPick,
 } from '@/lib/cloudStore';
+import { loadMonitored, MAX_MONITORED, saveMonitored } from '@/lib/monitor';
+import type { MonitoredGame } from '@/lib/monitor';
 import type { MenuItem } from '@/lib/best';
 import type { Analysis, GapFacts, ParsedQuery, Pick } from '@/lib/types';
 
@@ -27,7 +32,7 @@ export type LegResult = 'added' | 'duplicate' | 'full';
 
 export interface AppState {
   analysis: Analysis | null; threshold: number; raw: string; competitionId: string; usedGapFill: boolean;
-  analyzeError: string; picks: Pick[]; slip: SlipLeg[];
+  analyzeError: string; picks: Pick[]; slip: SlipLeg[]; monitored: MonitoredGame[];
   setResult: (analysis: Analysis, threshold: number, raw: string, competitionId: string) => void;
   rerun: (gap: GapFacts) => Promise<void>;
   analyzeItem: (item: MenuItem, competitionId: string) => Promise<boolean>;
@@ -35,6 +40,9 @@ export interface AppState {
   addPickRecord: (pick: Pick) => void;
   patchPickRecord: (id: string, patch: Partial<Pick>) => void;
   deletePickRecord: (id: string) => void;
+  addMonitored: (game: MonitoredGame) => LegResult;
+  removeMonitored: (id: string) => void;
+  isMonitored: (id: string) => boolean;
   addLeg: (leg: SlipLeg) => LegResult; removeLeg: (id: string) => void; clearSlip: () => void;
   savePickNow: () => void; addAnalysisToSlip: () => LegResult;
   notify: (message: string, undo?: () => void) => void;
@@ -88,11 +96,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [analyzeError, setAnalyzeError] = useState('');
   const [picks, setPicks] = useState<Pick[]>([]);
   const [slip, setSlip] = useState<SlipLeg[]>([]);
+  const [monitored, setMonitored] = useState<MonitoredGame[]>([]);
   const [toast, setToast] = useState<{ message: string; undo?: () => void } | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [analysisSession, setAnalysisSession] = useState(0);
   const [formResetKey, setFormResetKey] = useState(0);
   const slipRef = useRef<SlipLeg[]>([]);
+  const monitoredRef = useRef<MonitoredGame[]>([]);
   const slipSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionRef = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -141,11 +151,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
           slipRef.current = local;
           setSlip(local);
         });
+      void loadCloudMonitored(uid)
+        .then((cloudMon) => {
+          if (cloudMon.length > 0) {
+            monitoredRef.current = cloudMon;
+            setMonitored(cloudMon);
+            saveMonitored(cloudMon);
+          } else {
+            const local = loadMonitored();
+            monitoredRef.current = local;
+            setMonitored(local);
+            for (const g of local.slice(0, 10)) {
+              void saveCloudMonitored(uid, g).catch(() => undefined);
+            }
+          }
+        })
+        .catch(() => {
+          const local = loadMonitored();
+          monitoredRef.current = local;
+          setMonitored(local);
+        });
     } else {
       setPicks(loadPicks());
       const s = loadSlip();
       slipRef.current = s;
       setSlip(s);
+      const m = loadMonitored();
+      monitoredRef.current = m;
+      setMonitored(m);
     }
   }, [authReady, uid]);
 
@@ -180,6 +213,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }
   function removeLeg(id: string) { commitSlip(slipRef.current.filter((l) => l.id !== id)); }
   function clearSlip() { commitSlip([]); }
+
+  function addMonitored(game: MonitoredGame): LegResult {
+    const cur = monitoredRef.current;
+    if (cur.some((g) => g.id === game.id)) return 'duplicate';
+    if (cur.length >= MAX_MONITORED) return 'full';
+    const next = [game, ...cur];
+    monitoredRef.current = next;
+    setMonitored(next);
+    saveMonitored(next);
+    if (uid) {
+      void saveCloudMonitored(uid, game).catch((e) => {
+        console.error('[AppProvider] saveCloudMonitored failed:', e);
+      });
+    }
+    return 'added';
+  }
+
+  function removeMonitored(id: string) {
+    const next = monitoredRef.current.filter((g) => g.id !== id);
+    monitoredRef.current = next;
+    setMonitored(next);
+    saveMonitored(next);
+    if (uid) {
+      void deleteCloudMonitored(uid, id).catch((e) => {
+        console.error('[AppProvider] deleteCloudMonitored failed:', e);
+      });
+    }
+  }
+
+  function isMonitored(id: string): boolean {
+    return monitored.some((g) => g.id === id);
+  }
 
   function addPickRecord(pick: Pick) {
     setPicks((prev) => [pick, ...prev.filter((p) => p.id !== pick.id)]);
@@ -293,8 +358,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }
 
   const value: AppState = {
-    analysis, threshold, raw, competitionId, usedGapFill, analyzeError, picks, slip,
+    analysis, threshold, raw, competitionId, usedGapFill, analyzeError, picks, slip, monitored,
     setResult, rerun, analyzeItem, refreshPicks, addPickRecord, patchPickRecord, deletePickRecord,
+    addMonitored, removeMonitored, isMonitored,
     addLeg, removeLeg, clearSlip, savePickNow, addAnalysisToSlip, notify,
     analysisSession, sheetOpen, formResetKey, openSheet, closeSheet, clearAnalysis, finishSave, finishSlip, finishBoth,
   };

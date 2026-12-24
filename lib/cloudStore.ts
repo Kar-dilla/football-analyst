@@ -20,6 +20,7 @@ import { handleFirestoreError, OperationType } from '@/lib/firestoreErrors';
 import type { AllowedLines } from '@/lib/best';
 import type { SlipLeg } from '@/lib/slip';
 import type { Pick } from '@/lib/types';
+import type { MonitoredGame } from '@/lib/monitor';
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'kardilla302@gmail.com';
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -381,5 +382,90 @@ export async function saveCloudSettings(uid: string, s: CloudSettings): Promise<
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadCloudMonitored(uid: string): Promise<MonitoredGame[]> {
+  const path = `users/${uid}/monitored`;
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    const items: MonitoredGame[] = [];
+    for (const d of snap.docs) {
+      const data = d.data();
+      if (
+        typeof data.competitionId !== 'string' ||
+        typeof data.home !== 'string' ||
+        typeof data.away !== 'string' ||
+        typeof data.match !== 'string' ||
+        typeof data.label !== 'string' ||
+        typeof data.probability !== 'number'
+      ) continue;
+      items.push({
+        id: d.id,
+        competitionId: data.competitionId,
+        ...(typeof data.competitionName === 'string' ? { competitionName: data.competitionName } : {}),
+        home: data.home,
+        away: data.away,
+        match: data.match,
+        kickoff: typeof data.kickoff === 'string' ? data.kickoff : '',
+        label: data.label,
+        probability: data.probability,
+        ...(typeof data.fairOdds === 'number' ? { fairOdds: data.fairOdds } : {}),
+        ...(typeof data.bookOdds === 'number' ? { bookOdds: data.bookOdds } : {}),
+        ...(typeof data.market === 'string' ? { market: data.market } : {}),
+        ...(typeof data.side === 'string' ? { side: data.side } : {}),
+        ...(typeof data.line === 'number' ? { line: data.line } : {}),
+        addedAt: typeof data.addedAt === 'number' ? data.addedAt : Date.now(),
+      });
+    }
+    return items.sort((a, b) => b.addedAt - a.addedAt);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveCloudMonitored(uid: string, g: MonitoredGame): Promise<void> {
+  const gameId = sanitizeId(g.id);
+  const path = `users/${uid}/monitored/${gameId}`;
+  const payload: Record<string, unknown> = {
+    ownerId: uid,
+    gameId,
+    competitionId: String(g.competitionId).slice(0, 64),
+    home: String(g.home).slice(0, 100),
+    away: String(g.away).slice(0, 100),
+    match: String(g.match).slice(0, 210),
+    kickoff: String(g.kickoff || '').slice(0, 40),
+    label: String(g.label).slice(0, 200),
+    probability: Math.min(1, Math.max(0, Number.isFinite(g.probability) ? g.probability : 0.5)),
+    addedAt: Number.isFinite(g.addedAt) ? Math.min(9999999999999, Math.max(0, g.addedAt)) : Date.now(),
+    createdAt: serverTimestamp(),
+  };
+  if (typeof g.competitionName === 'string' && g.competitionName) {
+    payload.competitionName = g.competitionName.slice(0, 120);
+  }
+  const fairOdds = clampNum(g.fairOdds, 1.01, 1000);
+  if (fairOdds !== undefined) payload.fairOdds = fairOdds;
+  const bookOdds = clampNum(g.bookOdds, 1.01, 1000);
+  if (bookOdds !== undefined) payload.bookOdds = bookOdds;
+  if (typeof g.market === 'string' && g.market) payload.market = g.market.slice(0, 40);
+  if (typeof g.side === 'string' && g.side) payload.side = g.side.slice(0, 20);
+  const line = clampNum(g.line, -50, 50);
+  if (line !== undefined) payload.line = line;
+
+  try {
+    await setDoc(doc(db, 'users', uid, 'monitored', gameId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCloudMonitored(uid: string, gameIdRaw: string): Promise<void> {
+  const gameId = sanitizeId(gameIdRaw);
+  const path = `users/${uid}/monitored/${gameId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'monitored', gameId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

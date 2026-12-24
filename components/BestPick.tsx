@@ -6,6 +6,10 @@ import { DEFAULT_ALLOWED, loadSettings, saveSettings } from '@/lib/settings';
 import { apiFetch } from '@/lib/apiFetch';
 import { loadCloudSettings, saveCloudSettings } from '@/lib/cloudStore';
 import { useAuth } from '@/components/AuthProvider';
+import { useApp } from '@/components/AppProvider';
+import { monitoredToResultLeg, monitorIdOf } from '@/lib/monitor';
+import { resultKey } from '@/lib/settleLeg';
+import type { LegOutcome } from '@/lib/settleLeg';
 import type { AllowedLines, BestResult, MenuItem } from '@/lib/best';
 import type { MatchesPanel } from '@/lib/types';
 import FixturePicker from '@/components/FixturePicker';
@@ -32,6 +36,7 @@ export default function BestPick({ onAnalyze, onAdd }: {
   onAdd: (item: MenuItem, match: string) => void;
 }) {
   const { user, authReady, refreshAccount } = useAuth();
+  const { addMonitored, removeMonitored, isMonitored, notify } = useApp();
   const uid = user?.uid ?? null;
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [comp, setComp] = useState('');
@@ -46,6 +51,7 @@ export default function BestPick({ onAnalyze, onAdd }: {
   const [showMatches, setShowMatches] = useState(false);
   const [used, setUsed] = useState({ match: '', comp: '' });
   const [prices, setPrices] = useState<Record<string, Price | null>>({});
+  const [outcomes, setOutcomes] = useState<Record<string, LegOutcome>>({});
 
   useEffect(() => {
     const s = loadSettings(); setAllowed(s.allowed); setMaxPct(s.maxPct); setReady(true);
@@ -114,30 +120,111 @@ export default function BestPick({ onAnalyze, onAdd }: {
     setBusy(false);
   }
 
-  const card = (it: MenuItem, own: boolean) => (
-    <div key={`${own}|${it.group}|${it.label}`} className="card stack">
-      {own && <div className="eyebrow">Your bet</div>}
-      <div style={SPLIT}>
-        <span className="h2" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{it.label}</span>
-        <span className="num" style={{ fontSize: 30, fontWeight: 700 }}>{pct(it.probability)}</span>
+  function toggleMonitor(it: MenuItem) {
+    const id = monitorIdOf({
+      competitionId: it.query.competitionId || used.comp,
+      home: it.query.home,
+      away: it.query.away,
+      label: it.label,
+    });
+    if (isMonitored(id)) {
+      removeMonitored(id);
+      notify('Removed from Monitor');
+      return;
+    }
+    const compObj = allCompetitions().find((c) => c.id === (it.query.competitionId || used.comp));
+    const livePrice = prices[priceKey({ home: it.query.home, away: it.query.away, market: it.query.market, side: it.query.side, line: it.query.line })];
+    const game = {
+      id,
+      competitionId: it.query.competitionId || used.comp,
+      ...(compObj?.name ? { competitionName: compObj.name } : {}),
+      home: it.query.home,
+      away: it.query.away,
+      match: used.match || `${it.query.home} vs ${it.query.away}`,
+      kickoff: new Date().toISOString(),
+      label: it.label,
+      probability: it.probability,
+      fairOdds: it.fairOdds,
+      ...(livePrice && livePrice.odd >= 1.02 ? { bookOdds: livePrice.odd } : {}),
+      market: it.query.market,
+      side: it.query.side,
+      ...(typeof it.query.line === 'number' ? { line: it.query.line } : {}),
+      addedAt: Date.now(),
+    };
+    const r = addMonitored(game);
+    if (r === 'full') {
+      notify('Monitor list is full (50 games)');
+      return;
+    }
+    notify('Added to Monitor — track in Slips → Monitor');
+    void apiFetch('/api/results', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ legs: [monitoredToResultLeg(game)] }),
+    }).then(async (resp) => {
+      if (!resp.ok) return;
+      const j = (await resp.json()) as { results?: Record<string, LegOutcome> };
+      if (j.results) setOutcomes((prev) => ({ ...prev, ...j.results }));
+    }).catch(() => undefined);
+  }
+
+  const card = (it: MenuItem, own: boolean) => {
+    const monId = monitorIdOf({
+      competitionId: it.query.competitionId || used.comp,
+      home: it.query.home,
+      away: it.query.away,
+      label: it.label,
+    });
+    const watching = isMonitored(monId);
+    const out = outcomes[resultKey({
+      competitionId: it.query.competitionId || used.comp,
+      home: it.query.home,
+      away: it.query.away,
+      label: it.label,
+    })];
+    const phaseLabel = !out || out.status === 'pending' ? 'Not started' : out.status === 'live' ? out.badge : 'Finished';
+    const phaseCls = !out || out.status === 'pending' ? 'badge' : out.status === 'live' ? 'badge accent' : 'badge';
+    return (
+      <div key={`${own}|${it.group}|${it.label}`} className="card stack">
+        {own && <div className="eyebrow">Your bet</div>}
+        <div style={SPLIT}>
+          <span className="h2" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{it.label}</span>
+          <span className="num" style={{ fontSize: 30, fontWeight: 700 }}>{pct(it.probability)}</span>
+        </div>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          {!own && <span className="chip">{it.group}</span>}
+          <span className="label">Fair odds <span className="num">{it.fairOdds.toFixed(2)}</span></span>
+          {watching && (
+            <>
+              <span className={phaseCls} style={{ fontSize: 10, padding: '1px 7px' }}>{phaseLabel}</span>
+              {out && (out.status === 'won' || out.status === 'lost' || out.status === 'void') && (
+                <span className={out.status === 'won' ? 'badge ok' : out.status === 'lost' ? 'badge bad' : 'badge'} style={{ fontSize: 10, padding: '1px 7px' }}>
+                  {out.badge}
+                </span>
+              )}
+              {out?.status === 'unknown' && (
+                <span className="badge" style={{ fontSize: 10, padding: '1px 7px' }}>{out.badge}</span>
+              )}
+            </>
+          )}
+        </div>
+        <div className="meter" role="img" aria-label={`Probability ${pct(it.probability)}`}>
+          <i style={{ width: `${Math.min(100, Math.max(0, it.probability * 100))}%` }} />
+        </div>
+        {!own && it.shift !== 0 && (
+          <div className="muted">Stats {pct(it.modelProbability)} → after news {pct(it.probability)}{it.note ? ` — ${it.note}` : ''}</div>
+        )}
+        <OddsCheck fairOdds={it.fairOdds} probability={it.probability} live={prices[priceKey({ home: it.query.home, away: it.query.away, market: it.query.market, side: it.query.side, line: it.query.line })] ?? null} />
+        <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <button type="button" className="btn secondary" style={{ flex: 1 }} onClick={() => onAnalyze(it, used.comp)}>Analyze</button>
+          <button type="button" className="btn" style={{ flex: 1 }} onClick={() => onAdd(it, used.match)}>Add to slip</button>
+          <button type="button" className={watching ? 'btn ghost block' : 'btn secondary block'} onClick={() => toggleMonitor(it)}>
+            {watching ? 'Monitoring (tap to remove)' : 'Add and monitor'}
+          </button>
+        </div>
       </div>
-      <div className="row">
-        {!own && <span className="chip">{it.group}</span>}
-        <span className="label">Fair odds <span className="num">{it.fairOdds.toFixed(2)}</span></span>
-      </div>
-      <div className="meter" role="img" aria-label={`Probability ${pct(it.probability)}`}>
-        <i style={{ width: `${Math.min(100, Math.max(0, it.probability * 100))}%` }} />
-      </div>
-      {!own && it.shift !== 0 && (
-        <div className="muted">Stats {pct(it.modelProbability)} → after news {pct(it.probability)}{it.note ? ` — ${it.note}` : ''}</div>
-      )}
-      <OddsCheck fairOdds={it.fairOdds} probability={it.probability} live={prices[priceKey({ home: it.query.home, away: it.query.away, market: it.query.market, side: it.query.side, line: it.query.line })] ?? null} />
-      <div className="row" style={{ flexWrap: 'nowrap' }}>
-        <button type="button" className="btn secondary" style={{ flex: 1 }} onClick={() => onAnalyze(it, used.comp)}>Analyze</button>
-        <button type="button" className="btn" style={{ flex: 1 }} onClick={() => onAdd(it, used.match)}>Add to slip</button>
-      </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div>

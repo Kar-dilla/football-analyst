@@ -171,6 +171,91 @@
       },
       "required": ["ownerId", "legs", "updatedAt"]
     },
+    "MonitoredGame": {
+      "title": "MonitoredGame",
+      "description": "A user-watched match pick tracked for live status (not started, live, finished) and win/loss outcome.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "gameId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "competitionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "competitionName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "home": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "away": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "match": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 210
+        },
+        "kickoff": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "probability": {
+          "type": "number",
+          "description": "Model win probability fraction (0..1)."
+        },
+        "fairOdds": {
+          "type": "number",
+          "description": "Optional fair decimal odds (1.01..1000)."
+        },
+        "bookOdds": {
+          "type": "number",
+          "description": "Optional bookmaker decimal odds (1.01..1000)."
+        },
+        "market": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "side": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "line": {
+          "type": "number",
+          "description": "Optional numeric market line."
+        },
+        "addedAt": {
+          "type": "number",
+          "description": "Client epoch ms when added to monitor."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "gameId", "competitionId", "home", "away", "match", "kickoff", "label", "probability", "addedAt", "createdAt"]
+    },
     "AdminRecord": {
       "title": "AdminRecord",
       "description": "Read-only admin membership marker document.",
@@ -199,6 +284,10 @@
     "/users/{userId}/slip/{slipId}": {
       "schema": { "$ref": "#/entities/UserSlip" },
       "description": "Owner-only active slip document (e.g. /current)."
+    },
+    "/users/{userId}/monitored/{gameId}": {
+      "schema": { "$ref": "#/entities/MonitoredGame" },
+      "description": "Owner-only monitored games subcollection."
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

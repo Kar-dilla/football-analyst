@@ -45,8 +45,8 @@ export async function POST(req: Request) {
   const groupKeys = new Set<string>();
   const primaryPairs: { competitionId: string; date: string }[] = [];
   for (const leg of legs) {
-    const ms = Date.parse(leg.kickoff);
-    if (!Number.isFinite(ms)) continue;
+    const parsed = Date.parse(leg.kickoff);
+    const ms = Number.isFinite(parsed) ? parsed : Date.now();
     const d = ymdUtc(ms);
     const k = `${leg.competitionId}|${d}`;
     if (!groupKeys.has(k) && primaryPairs.length < MAX_GROUPS) {
@@ -72,8 +72,8 @@ export async function POST(req: Request) {
   const fallbackPairs: { competitionId: string; date: string }[] = [];
   for (const leg of legs) {
     if (pickMatch(leg, byComp.get(leg.competitionId) ?? [])) continue;
-    const ms = Date.parse(leg.kickoff);
-    if (!Number.isFinite(ms)) continue;
+    const parsed = Date.parse(leg.kickoff);
+    const ms = Number.isFinite(parsed) ? parsed : Date.now();
     for (const off of [-86400000, 86400000]) {
       const d = ymdUtc(ms + off);
       const k = `${leg.competitionId}|${d}`;

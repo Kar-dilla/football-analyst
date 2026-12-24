@@ -16,7 +16,7 @@ const TABS = [
 
 export default function TabBar() {
   const pathname = usePathname() ?? '';
-  const { slip } = useApp();
+  const { slip, monitored } = useApp();
   return (
     <nav className="tabbar" aria-label="Main" style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))' }}>
       {TABS.map(({ href, label, Icon }) => {
@@ -25,6 +25,7 @@ export default function TabBar() {
           <Link key={href} href={href} aria-current={active ? 'page' : undefined} style={{ minWidth: 0 }}>
             <span className="ico">
               <Icon />
+              {label === 'Slips' && monitored.length > 0 && <span className="count">{monitored.length}</span>}
               {label === 'More' && slip.length > 0 && <span className="count">{slip.length}</span>}
             </span>
             <span>{label}</span>

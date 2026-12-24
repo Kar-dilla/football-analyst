@@ -128,6 +128,28 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMonitoredGame(data, userId, gameId) {
+      return data.keys().hasAll(['ownerId', 'gameId', 'competitionId', 'home', 'away', 'match', 'kickoff', 'label', 'probability', 'addedAt', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'gameId', 'competitionId', 'competitionName', 'home', 'away', 'match', 'kickoff', 'label', 'probability', 'fairOdds', 'bookOdds', 'market', 'side', 'line', 'addedAt', 'createdAt'])
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
+        && data.gameId is string && data.gameId == gameId && isValidId(data.gameId)
+        && data.competitionId is string && data.competitionId.size() >= 1 && data.competitionId.size() <= 64
+        && isOptionalString(data, 'competitionName', 120)
+        && data.home is string && data.home.size() >= 1 && data.home.size() <= 100
+        && data.away is string && data.away.size() >= 1 && data.away.size() <= 100
+        && data.match is string && data.match.size() >= 1 && data.match.size() <= 210
+        && data.kickoff is string && data.kickoff.size() <= 40
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 200
+        && data.probability is number && data.probability >= 0 && data.probability <= 1
+        && isOptionalNumber(data, 'fairOdds', 1.01, 1000)
+        && isOptionalNumber(data, 'bookOdds', 1.01, 1000)
+        && isOptionalString(data, 'market', 40)
+        && isOptionalString(data, 'side', 20)
+        && isOptionalNumber(data, 'line', -50, 50)
+        && data.addedAt is number && data.addedAt >= 0 && data.addedAt <= 9999999999999
+        && data.createdAt is timestamp;
+    }
+
     // ---- /admins/{adminId} ----
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
@@ -242,6 +264,20 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['legs', 'updatedAt']);
         allow delete: if isVerified() && isValidId(userId) && isValidId(slipId) && isOwner(userId) && slipId == 'current';
+      }
+
+      // ---- /users/{userId}/monitored/{gameId} ----
+      match /monitored/{gameId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(gameId) && isOwner(userId);
+        allow list: if isSignedIn() && isValidId(userId) && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified()
+          && isValidId(userId) && isValidId(gameId)
+          && isOwner(userId)
+          && isValidMonitoredGame(incoming(), userId, gameId)
+          && incoming().createdAt == request.time
+          && userDocExists(userId);
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(gameId) && isOwner(userId);
       }
     }
   }

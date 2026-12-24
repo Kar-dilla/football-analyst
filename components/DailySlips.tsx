@@ -13,6 +13,7 @@ import { fetchPrices, priceKey } from '@/lib/pricesClient';
 import type { Price } from '@/lib/pricesClient';
 import { resultKey } from '@/lib/settleLeg';
 import type { LegOutcome } from '@/lib/settleLeg';
+import { monitoredFromDailyLeg, monitorIdOf } from '@/lib/monitor';
 import { DAILY_KEY, loadStored, saveStored } from '@/lib/slipStore';
 import { EmptyState, Notice, Stat } from '@/components/ui';
 
@@ -140,18 +141,17 @@ const GRID2 = { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))
 const FILTER_LABEL = { fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--muted)' } as const;
 
 export default function DailySlips() {
-  const app = useApp() as unknown as { addLeg?: (leg: SlipLeg) => void };
+  const { addLeg, addMonitored, removeMonitored, isMonitored, notify } = useApp();
   const [scan, setScan] = useState<Scan | null>(cache?.scan ?? null);
   const [saved, setSaved] = useState<{ legs: DailyLeg[]; draws: DailyLeg[] }>({ legs: cache?.games ?? [], draws: cache?.drawGames ?? [] });
   const [progress, setProgress] = useState<{ n: number; m: number; found: number; d: number; k: number } | null>(null);
+  const [refining, setRefining] = useState<'' | 'news' | 'odds'>('');
   const [msg, setMsg] = useState('');
   const [form, setForm] = useState<Form>(cache?.form ?? FORM0);
   const [prices, setPrices] = useState<Record<string, Price | null>>({});
   const [manualOdds, setManualOdds] = useState<Record<string, number>>({});
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editVal, setEditVal] = useState('');
-  const [pricing, setPricing] = useState(false);
-  const [checkingNews, setCheckingNews] = useState(false);
   const [results, setResults] = useState<Record<string, LegOutcome>>({});
   const [checkingResults, setCheckingResults] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -269,14 +269,37 @@ export default function DailySlips() {
     }
   }, [scan, saved.legs]);
 
-  function outcomeBadge(l: DailyLeg) {
+  function outcomeBadge(l: DailyLeg, showNotStarted = false) {
     const out = results[resultKey(l)];
-    if (!out || out.status === 'pending') return null;
-    const cls = out.status === 'won' ? 'badge ok' : out.status === 'lost' ? 'badge bad' : out.status === 'live' ? 'badge accent' : 'badge';
+    if (!out || out.status === 'pending') {
+      if (!showNotStarted) return null;
+      return <span className="badge" style={{ fontSize: 10, padding: '1px 7px', flex: 'none', color: 'var(--muted)' }}>Not started</span>;
+    }
+    if (out.status === 'live') {
+      return (
+        <span className="badge accent" style={{ fontSize: 10, padding: '1px 7px', flex: 'none' }} title={out.detail}>
+          {out.badge}
+        </span>
+      );
+    }
+    if (out.status === 'won' || out.status === 'lost' || out.status === 'void') {
+      const verdictCls = out.status === 'won' ? 'badge ok' : out.status === 'lost' ? 'badge bad' : 'badge';
+      return (
+        <>
+          {showNotStarted && <span className="badge" style={{ fontSize: 10, padding: '1px 7px', flex: 'none' }}>Finished</span>}
+          <span className={verdictCls} style={{ fontSize: 10, padding: '1px 7px', flex: 'none' }} title={out.detail}>
+            {out.badge}
+          </span>
+        </>
+      );
+    }
     return (
-      <span className={cls} style={{ fontSize: 10, padding: '1px 7px', flex: 'none' }} title={out.detail}>
-        {out.badge}
-      </span>
+      <>
+        {showNotStarted && <span className="badge" style={{ fontSize: 10, padding: '1px 7px', flex: 'none' }}>Finished</span>}
+        <span className="badge" style={{ fontSize: 10, padding: '1px 7px', flex: 'none' }} title={out.detail}>
+          {out.badge}
+        </span>
+      </>
     );
   }
 
@@ -284,6 +307,44 @@ export default function DailySlips() {
     const out = results[resultKey(l)];
     if (!out || !out.detail || out.status === 'pending' || out.status === 'live' || out.status === 'unknown') return null;
     return <span className="label" style={{ display: 'block', color: out.status === 'won' ? 'var(--ok)' : out.status === 'lost' ? 'var(--bad)' : 'var(--muted)' }}>{out.detail}</span>;
+  }
+
+  function toggleMonitorLeg(l: DailyLeg) {
+    const id = monitorIdOf(l);
+    if (isMonitored(id)) {
+      removeMonitored(id);
+      notify('Removed from Monitor');
+      return;
+    }
+    const r = addMonitored(monitoredFromDailyLeg(l));
+    if (r === 'full') {
+      notify('Monitor list is full (50 games)');
+      return;
+    }
+    notify('Added to Monitor — track in Slips → Monitor');
+    void apiFetch('/api/results', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ legs: [l] }),
+    }).then(async (resp) => {
+      if (!resp.ok) return;
+      const j = (await resp.json()) as { results?: Record<string, LegOutcome> };
+      if (j.results) setResults((prev) => ({ ...prev, ...j.results }));
+    }).catch(() => undefined);
+  }
+
+  function monitorButton(l: DailyLeg) {
+    const watching = isMonitored(monitorIdOf(l));
+    return (
+      <button
+        type="button"
+        className={watching ? 'btn ghost sm' : 'btn secondary sm'}
+        onClick={() => toggleMonitorLeg(l)}
+        style={{ minHeight: 26, padding: '0 8px', fontSize: 11, flex: 'none' }}
+      >
+        {watching ? 'Monitoring' : 'Add and monitor'}
+      </button>
+    );
   }
 
   function slipSummaryBadge(legs: DailyLeg[]) {
@@ -358,9 +419,7 @@ export default function DailySlips() {
   }
 
   function addSingle(l: DailyLeg) {
-    const add = app.addLeg;
-    if (typeof add !== 'function') { setMsg('Could not add: the slip helper was not found.'); return; }
-    add({ id: `daily-${l.competitionId}-${l.home}-${l.away}-${l.label}`, match: l.match, label: l.label, probability: l.probability } as SlipLeg);
+    addLeg({ id: `daily-${l.competitionId}-${l.home}-${l.away}-${l.label}`, match: l.match, label: l.label, probability: l.probability } as SlipLeg);
     setMsg(`Added ${l.label} (${l.match}) to your slip.`);
   }
 
@@ -444,15 +503,98 @@ export default function DailySlips() {
     }
     setProgress(null);
     if (cancelled.current) { setMsg('Scan cancelled. Showing the previous result.'); return; }
-    const legs = attachBookOdds(Array.from(merged.values()), prices, manualOdds);
+
+    let workingLegs = Array.from(merged.values());
     const drawLegs = Array.from(mergedD.values());
+    const matchKey = (l: Pick<DailyLeg, 'competitionId' | 'home' | 'away'>) => `${l.competitionId}|${l.home}|${l.away}`.trim().toLowerCase();
+    const orderByPriority = (list: DailyLeg[]) => {
+      const draftSlips = buildSlips(list, f);
+      const priorityKeys = new Set<string>();
+      for (const s of draftSlips) for (const l of s.legs) priorityKeys.add(matchKey(l));
+      for (const l of topSinglesOf(list, f.rankMode ?? 'safe', f.estMargin ?? DEFAULT_EST_MARGIN, 5)) priorityKeys.add(matchKey(l));
+      return [...list].sort((a, b) => {
+        const pa = priorityKeys.has(matchKey(a)) ? 1 : 0;
+        const pb = priorityKeys.has(matchKey(b)) ? 1 : 0;
+        return pb - pa || b.probability - a.probability;
+      });
+    };
+
+    let mergedPrices = prices;
+    if (workingLegs.length > 0 && !cancelled.current) {
+      // Stage 2: Check news, lineups, injuries & referees FIRST so swaps/drops apply before odds are fetched.
+      setRefining('news');
+      const newsShortlist = orderByPriority(workingLegs).slice(0, 12);
+      try {
+        ctl.current = new AbortController();
+        const nr = await apiFetch('/api/daily-news', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ legs: newsShortlist, filters: f }),
+          signal: ctl.current.signal,
+        });
+        if (nr.ok) {
+          const newsUpdates = ((await nr.json()) as { updates?: Record<string, NewsPatch> }).updates ?? {};
+          const nextLegs: DailyLeg[] = [];
+          for (const l of workingLegs) {
+            const up = newsUpdates[matchKey(l)];
+            if (up?.dropped) continue;
+            if (up) {
+              nextLegs.push({
+                ...l,
+                ...(up.probability !== undefined ? { probability: up.probability } : {}),
+                ...(up.fairOdds !== undefined ? { fairOdds: up.fairOdds } : {}),
+                ...(up.label !== undefined ? { label: up.label } : {}),
+                ...(up.group !== undefined ? { group: up.group } : {}),
+                ...(up.market !== undefined ? { market: up.market } : {}),
+                ...(up.side !== undefined ? { side: up.side } : {}),
+                ...(up.line !== undefined ? { line: up.line } : {}),
+                ...(up.shift !== undefined ? { shift: up.shift } : {}),
+                ...(up.newsNote !== undefined ? { newsNote: up.newsNote } : {}),
+                ...(up.referee !== undefined ? { referee: up.referee } : {}),
+                newsChecked: up.newsChecked,
+              });
+            } else {
+              nextLegs.push(l);
+            }
+          }
+          workingLegs = nextLegs;
+        }
+      } catch {
+        // Keep stats-only legs if news lookup fails or is aborted.
+      }
+
+      if (cancelled.current) {
+        setRefining('');
+        setMsg('Scan cancelled. Showing the previous result.');
+        return;
+      }
+
+      // Stage 3: Fetch real bookmaker odds for the refined post-news shortlist (so swapped legs get priced correctly).
+      if (workingLegs.length > 0) {
+        setRefining('odds');
+        const oddsShortlist = orderByPriority(workingLegs).slice(0, 20);
+        try {
+          const gotPrices = await fetchPrices(oddsShortlist);
+          if (Object.values(gotPrices).some((v) => !!v && v.odd >= 1.02)) {
+            mergedPrices = { ...prices, ...gotPrices };
+            setPrices(mergedPrices);
+          }
+        } catch {
+          // Fall back to estimated bookable odds when live quotes fail.
+        }
+      }
+      setRefining('');
+    }
+
+    if (cancelled.current) { setMsg('Scan cancelled. Showing the previous result.'); return; }
+
+    // Stage 4: Build and show the final slips only after news & odds are applied.
+    const legs = attachBookOdds(workingLegs, mergedPrices, manualOdds);
     const next: Scan = { slips: buildSlips(legs, f), legs: legs.length, games, builtAt: Date.now(), filters: f, drawSlips: f.includeDraws ? buildDrawSlips(drawLegs, f) : [], draws: drawLegs.length, scanned: f };
     saveStored(DAILY_KEY, remember({ builtAt: next.builtAt, scan: next, games: legs, drawGames: drawLegs }));
     setScan(next);
     setSaved({ legs, draws: drawLegs });
     if (failedLeagues > 0) setMsg(`Finished scan (${failedLeagues} league request${failedLeagues === 1 ? '' : 's'} skipped or timed out).`);
-    // Enrich prioritized shortlist with live bookmaker odds + news/injuries/referee in parallel, then rebuild slips.
-    void enrichShortlist(legs, next, f);
   }
 
   // Builds the slips again from the saved games with the current filters. No network call.
@@ -487,76 +629,7 @@ export default function DailySlips() {
     setMsg(`Rebuilt from ${filteredLegs.length} matching saved ${filteredLegs.length === 1 ? 'leg' : 'legs'}.`);
   }
 
-  async function enrichShortlist(allLegs: DailyLeg[], baseScan: Scan, f: DailyFilters) {
-    if (allLegs.length === 0) return;
-    // Prioritize legs already picked in slips or Top Singles, then fill up to limits
-    const priorityKeys = new Set<string>();
-    const matchKey = (l: Pick<DailyLeg, 'competitionId' | 'home' | 'away'>) => `${l.competitionId}|${l.home}|${l.away}`.trim().toLowerCase();
-    for (const s of baseScan.slips) for (const l of s.legs) priorityKeys.add(matchKey(l));
-    for (const l of topSinglesOf(allLegs, f.rankMode ?? 'safe', f.estMargin ?? DEFAULT_EST_MARGIN, 5)) priorityKeys.add(matchKey(l));
-    const ordered = [...allLegs].sort((a, b) => {
-      const pa = priorityKeys.has(matchKey(a)) ? 1 : 0;
-      const pb = priorityKeys.has(matchKey(b)) ? 1 : 0;
-      return pb - pa || b.probability - a.probability;
-    });
-    const oddsShortlist = ordered.slice(0, 20);
-    const newsShortlist = ordered.slice(0, 12);
 
-    setPricing(true);
-    setCheckingNews(true);
-    try {
-      const [priceRes, newsRes] = await Promise.allSettled([
-        fetchPrices(oddsShortlist),
-        apiFetch('/api/daily-news', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ legs: newsShortlist, filters: f }),
-        }).then(async (r) => (r.ok ? ((await r.json()) as { updates?: Record<string, NewsPatch> }).updates ?? {} : {})),
-      ]);
-
-      const gotPrices = priceRes.status === 'fulfilled' ? priceRes.value : {};
-      const hasNewPrices = Object.values(gotPrices).some((v) => !!v && v.odd >= 1.02);
-      const mergedPrices = hasNewPrices ? { ...prices, ...gotPrices } : prices;
-      if (hasNewPrices) setPrices(mergedPrices);
-
-      const newsUpdates = newsRes.status === 'fulfilled' ? newsRes.value : {};
-      const hasNewsUpdates = Object.keys(newsUpdates).length > 0;
-      if (!hasNewPrices && !hasNewsUpdates) return;
-
-      const nextLegs: DailyLeg[] = [];
-      for (const l of allLegs) {
-        const up = newsUpdates[matchKey(l)];
-        if (up?.dropped) continue;
-        if (up) {
-          nextLegs.push({
-            ...l,
-            ...(up.probability !== undefined ? { probability: up.probability } : {}),
-            ...(up.fairOdds !== undefined ? { fairOdds: up.fairOdds } : {}),
-            ...(up.label !== undefined ? { label: up.label } : {}),
-            ...(up.group !== undefined ? { group: up.group } : {}),
-            ...(up.market !== undefined ? { market: up.market } : {}),
-            ...(up.side !== undefined ? { side: up.side } : {}),
-            ...(up.line !== undefined ? { line: up.line } : {}),
-            ...(up.shift !== undefined ? { shift: up.shift } : {}),
-            ...(up.newsNote !== undefined ? { newsNote: up.newsNote } : {}),
-            ...(up.referee !== undefined ? { referee: up.referee } : {}),
-            newsChecked: up.newsChecked,
-          });
-        } else {
-          nextLegs.push(l);
-        }
-      }
-
-      const updatedLegs = attachBookOdds(nextLegs, mergedPrices, manualOdds);
-      const rebuilt: Scan = { ...baseScan, slips: buildSlips(updatedLegs, f), legs: updatedLegs.length, filters: f };
-      saveStored(DAILY_KEY, remember({ scan: rebuilt, games: updatedLegs }));
-      setSaved((s) => ({ ...s, legs: updatedLegs }));
-      setScan(rebuilt);
-    } finally {
-      setPricing(false);
-      setCheckingNews(false);
-    }
-  }
 
   function applyManualOdd(leg: DailyLeg, raw: string) {
     const k = priceKey(leg);
@@ -584,10 +657,8 @@ export default function DailySlips() {
   }
 
   function addSlip(s: DailySlip) {
-    const add = app.addLeg;
-    if (typeof add !== 'function') { setMsg('Could not add: the slip helper was not found.'); return; }
     for (const l of s.legs) {
-      add({ id: `daily-${l.competitionId}-${l.home}-${l.away}-${l.label}`, match: l.match, label: l.label, probability: l.probability } as SlipLeg);
+      addLeg({ id: `daily-${l.competitionId}-${l.home}-${l.away}-${l.label}`, match: l.match, label: l.label, probability: l.probability } as SlipLeg);
     }
     setMsg(`Added ${s.legs.length} ${s.legs.length === 1 ? 'leg' : 'legs'} to your slip.`);
   }
@@ -802,18 +873,19 @@ export default function DailySlips() {
       </div>
 
       <div className="row">
-        <button type="button" className="btn" disabled={!!progress} onClick={run}>{buildLabel}</button>
-        {scan && !progress && <button type="button" className="btn ghost" onClick={run}>Refresh</button>}
-        {hasGames && !progress && <button type="button" className="btn ghost" onClick={rebuild}>Rebuild</button>}
-        {scan && hasGames && !progress && (
+        <button type="button" className="btn" disabled={!!progress || !!refining} onClick={run}>{buildLabel}</button>
+        {scan && !progress && !refining && <button type="button" className="btn ghost" onClick={run}>Refresh</button>}
+        {hasGames && !progress && !refining && <button type="button" className="btn ghost" onClick={rebuild}>Rebuild</button>}
+        {scan && hasGames && !progress && !refining && (
           <button type="button" className="btn ghost" disabled={checkingResults} onClick={() => void checkResults()}>
             {checkingResults ? 'Checking…' : 'Check results'}
           </button>
         )}
-        {progress && <button type="button" className="btn ghost" onClick={cancel}>Cancel</button>}
+        {(progress || refining) && <button type="button" className="btn ghost" onClick={cancel}>Cancel</button>}
       </div>
-      {progress && <div className="muted">Scanning {progress.n} of {progress.m} leagues{progress.k > 1 ? `, day ${progress.d} of ${progress.k}` : ''}... {progress.found} matches found</div>}
-      {!progress && (checkingNews || pricing) && <div className="label" style={{ color: 'var(--accent)' }}>Checking news, lineups, referees &amp; live bookmaker odds…</div>}
+      {progress && <div className="muted">Step 1 of 3 · Scanning {progress.n} of {progress.m} leagues{progress.k > 1 ? `, day ${progress.d} of ${progress.k}` : ''}... {progress.found} matches found</div>}
+      {!progress && refining === 'news' && <div className="label" style={{ color: 'var(--accent)' }}>Step 2 of 3 · Checking news, lineups &amp; referees before locking odds…</div>}
+      {!progress && refining === 'odds' && <div className="label" style={{ color: 'var(--accent)' }}>Step 3 of 3 · Fetching live bookmaker odds for final picks…</div>}
       {msg && <Notice tone="info">{msg}</Notice>}
       {scan && scan.legs === 0 && (
         <EmptyState title={winFrom ? (scan.games === 0 ? 'No games kick off in this window' : 'No games with qualifying picks in this window') : `No games with qualifying picks ${todayOnly ? 'today' : 'for these days'}`} />
@@ -846,10 +918,10 @@ export default function DailySlips() {
                 return (
                   <div key={`single-${l.match}-${l.label}`} style={ROW}>
                     <div style={{ minWidth: 0 }}>
-                      <div className="row" style={{ gap: 6, marginBottom: 2 }}>
+                      <div className="row" style={{ gap: 6, marginBottom: 2, flexWrap: 'wrap' }}>
                         <span className="label">{l.match}</span>
                         <span className={badgeCls} style={{ fontSize: 10, padding: '1px 6px' }}>{conf.label}</span>
-                        {outcomeBadge(l)}
+                        {outcomeBadge(l, isMonitored(monitorIdOf(l)))}
                       </div>
                       <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
                       {outcomeDetail(l)}
@@ -868,6 +940,9 @@ export default function DailySlips() {
                           {l.referee ? `Ref: ${l.referee}` : ''}
                         </div>
                       )}
+                      <div className="row" style={{ gap: 6, marginTop: 6 }}>
+                        {monitorButton(l)}
+                      </div>
                     </div>
                     <button type="button" className="btn secondary sm" style={{ flex: 'none' }} onClick={() => addSingle(l)}>+ Slip</button>
                   </div>
@@ -910,9 +985,7 @@ export default function DailySlips() {
                     ? 'Bookmaker odds'
                     : realCount > 0
                       ? `Mixed (${realCount}/${s.legs.length} real)`
-                      : pricing
-                        ? 'Bookable (checking…)'
-                        : `Est. bookable (~${Math.round(margin * 100)}% margin)`;
+                      : `Est. bookable (~${Math.round(margin * 100)}% margin)`;
                   return (
                     <Stat
                       label={srcLabel}
@@ -949,9 +1022,9 @@ export default function DailySlips() {
                   return (
                     <div key={l.match + l.label} style={ROW}>
                       <div style={{ minWidth: 0 }}>
-                        <div className="row" style={{ gap: 6, marginBottom: 2 }}>
+                        <div className="row" style={{ gap: 6, marginBottom: 2, flexWrap: 'wrap' }}>
                           <span className="label">{l.match}</span>
-                          {outcomeBadge(l)}
+                          {outcomeBadge(l, isMonitored(monitorIdOf(l)))}
                         </div>
                         <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
                         {outcomeDetail(l)}
@@ -962,6 +1035,9 @@ export default function DailySlips() {
                             {l.referee ? `Ref: ${l.referee}` : ''}
                           </div>
                         )}
+                        <div className="row" style={{ gap: 6, marginTop: 6 }}>
+                          {monitorButton(l)}
+                        </div>
                       </div>
                       <div className="num" style={{ fontWeight: 700, textAlign: 'right', flex: 'none' }}>
                         {Math.round(l.probability * 100)}%
@@ -1048,12 +1124,15 @@ export default function DailySlips() {
                     {s.legs.map((l) => (
                       <div key={l.match + l.label} style={ROW}>
                         <div style={{ minWidth: 0 }}>
-                          <div className="row" style={{ gap: 6, marginBottom: 2 }}>
+                          <div className="row" style={{ gap: 6, marginBottom: 2, flexWrap: 'wrap' }}>
                             <span className="label">{l.match}</span>
-                            {outcomeBadge(l)}
+                            {outcomeBadge(l, isMonitored(monitorIdOf(l)))}
                           </div>
                           <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
                           {outcomeDetail(l)}
+                          <div className="row" style={{ gap: 6, marginTop: 6 }}>
+                            {monitorButton(l)}
+                          </div>
                         </div>
                         <span className="num" style={{ fontWeight: 700, textAlign: 'right' }}>{Math.round(l.probability * 100)}%</span>
                       </div>
