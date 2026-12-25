@@ -245,6 +245,26 @@
           "type": "number",
           "description": "Optional numeric market line."
         },
+        "ticketId": {
+          "type": "string",
+          "description": "Optional ID grouping legs monitored together as a single ticket.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ticketTitle": {
+          "type": "string",
+          "description": "Optional display title for the monitored ticket (e.g. Target ~2.50).",
+          "maxLength": 80
+        },
+        "ticketOdds": {
+          "type": "number",
+          "description": "Optional combined decimal odds for the full ticket (1.01..100000)."
+        },
+        "ticketProb": {
+          "type": "number",
+          "description": "Optional combined win probability for the full ticket (0..1)."
+        },
         "addedAt": {
           "type": "number",
           "description": "Client epoch ms when added to monitor."

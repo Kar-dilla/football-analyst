@@ -19,7 +19,7 @@ import type { DailyFilters, DailyLeg, DailySlip, RankMode } from '@/lib/dailySli
 import type { SlipLeg } from '@/lib/slip';
 import { useApp } from '@/components/AppProvider';
 import { apiFetch } from '@/lib/apiFetch';
-import { monitoredFromDailyLeg, monitorIdOf } from '@/lib/monitor';
+import { monitoredFromDailyLeg, monitoredFromTicket, monitorIdOf, ticketIdOf, ticketLegMonitorId } from '@/lib/monitor';
 import { resultKey } from '@/lib/settleLeg';
 import type { LegOutcome } from '@/lib/settleLeg';
 import { LIVE_KEY, loadStored, saveStored } from '@/lib/slipStore';
@@ -194,7 +194,7 @@ function Pill({ active, onClick, disabled, children }: { active: boolean; onClic
 }
 
 export default function LiveSlips() {
-  const { addLeg, addMonitored, removeMonitored, isMonitored, notify } = useApp();
+  const { addLeg, addMonitored, addMonitoredBatch, removeMonitored, removeMonitoredBatch, isMonitored, notify } = useApp();
   const [scan, setScan] = useState<Scan | null>(cache?.scan ?? null);
   const [games, setGames] = useState<DailyLeg[]>(cache?.games ?? []);
   const [progress, setProgress] = useState<{ n: number; m: number; found: number } | null>(null);
@@ -453,12 +453,41 @@ export default function LiveSlips() {
       return;
     }
     const r = addMonitored(monitoredFromDailyLeg(l));
-    if (r === 'full') { notify('Monitor list is full (50 games)'); return; }
+    if (r === 'full') { notify('Monitor list is full (100 legs)'); return; }
     notify('Added to Monitor — track in Slips → Monitor');
     void apiFetch('/api/results', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ legs: [l] }),
+    }).then(async (resp) => {
+      if (!resp.ok) return;
+      const j = (await resp.json()) as { results?: Record<string, LegOutcome> };
+      if (j.results) setResults((prev) => ({ ...prev, ...j.results }));
+    }).catch(() => undefined);
+  }
+
+  function isTicketMonitored(title: string, legs: DailyLeg[]): boolean {
+    if (legs.length === 0) return false;
+    const tid = ticketIdOf(title, legs);
+    return legs.every((l) => isMonitored(ticketLegMonitorId(tid, l)));
+  }
+
+  function toggleMonitorTicket(title: string, legs: DailyLeg[], ticketOdds: number, ticketProb: number) {
+    if (legs.length === 0) return;
+    const { games } = monitoredFromTicket(title, legs, ticketOdds, ticketProb);
+    const ids = games.map((g) => g.id);
+    if (ids.every((id) => isMonitored(id))) {
+      removeMonitoredBatch(ids);
+      notify(`Removed ${title} from Monitor`);
+      return;
+    }
+    const r = addMonitoredBatch(games);
+    if (r.full && r.added === 0) { notify('Monitor list is full (100 legs)'); return; }
+    notify(r.full ? `Added ${r.added} legs (Monitor list full)` : `Monitoring full ticket: ${title} (${games.length} ${games.length === 1 ? 'leg' : 'legs'})`);
+    void apiFetch('/api/results', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ legs }),
     }).then(async (resp) => {
       if (!resp.ok) return;
       const j = (await resp.json()) as { results?: Record<string, LegOutcome> };
@@ -791,7 +820,8 @@ export default function LiveSlips() {
                   const fair = l.probability > 0 ? 1 / l.probability : 0;
                   const edge = fair > 0 ? (bInfo.odd / fair - 1) * 100 : 0;
                   const isEditing = editingKey === pk;
-                  const watching = isMonitored(monitorIdOf(l));
+                  const ticketTitle = `Live ~${s.target}`;
+                  const watching = isTicketMonitored(ticketTitle, s.legs);
                   return (
                     <div key={l.match + l.label} style={ROW}>
                       <div style={{ minWidth: 0 }}>
@@ -802,16 +832,6 @@ export default function LiveSlips() {
                         </div>
                         <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
                         {l.minute !== undefined && <div className="label">min {l.minute}{l.score ? `, ${l.score}` : ''}</div>}
-                        <div className="row" style={{ gap: 6, marginTop: 6 }}>
-                          <button
-                            type="button"
-                            className={watching ? 'btn ghost sm' : 'btn secondary sm'}
-                            onClick={() => toggleMonitorLeg(l)}
-                            style={{ minHeight: 26, padding: '0 8px', fontSize: 11 }}
-                          >
-                            {watching ? 'Monitoring' : 'Add and monitor'}
-                          </button>
-                        </div>
                       </div>
                       <div className="num" style={{ fontWeight: 700, textAlign: 'right', flex: 'none' }}>
                         {Math.round(l.probability * 100)}%
@@ -856,7 +876,25 @@ export default function LiveSlips() {
                   );
                 })}
               </div>
-              <button type="button" className="btn" onClick={() => addSlip(s)}>Add to slip</button>
+              {(() => {
+                const ticketTitle = `Live ~${s.target}`;
+                const watchingTicket = isTicketMonitored(ticketTitle, s.legs);
+                const liveMargin = scan.filters.estMargin ?? DEFAULT_LIVE_MARGIN;
+                const ticketOdds = s.legs.reduce((a, l) => a * bookOddOf(l, liveMargin).odd, 1);
+                return (
+                  <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <button type="button" className="btn" style={{ flex: 1, minWidth: 130 }} onClick={() => addSlip(s)}>Add to slip</button>
+                    <button
+                      type="button"
+                      className={watchingTicket ? 'btn ghost' : 'btn secondary'}
+                      style={{ flex: 1, minWidth: 160 }}
+                      onClick={() => toggleMonitorTicket(ticketTitle, s.legs, ticketOdds, s.probability)}
+                    >
+                      {watchingTicket ? 'Monitoring ticket (remove)' : 'Add and monitor ticket'}
+                    </button>
+                  </div>
+                );
+              })()}
             </>
           )}
           <div className="label">Priced at {pricedText(s, scan.builtAt)}</div>

@@ -41,7 +41,9 @@ export interface AppState {
   patchPickRecord: (id: string, patch: Partial<Pick>) => void;
   deletePickRecord: (id: string) => void;
   addMonitored: (game: MonitoredGame) => LegResult;
+  addMonitoredBatch: (games: MonitoredGame[]) => { added: number; full: boolean };
   removeMonitored: (id: string) => void;
+  removeMonitoredBatch: (ids: string[]) => void;
   isMonitored: (id: string) => boolean;
   addLeg: (leg: SlipLeg) => LegResult; removeLeg: (id: string) => void; clearSlip: () => void;
   savePickNow: () => void; addAnalysisToSlip: () => LegResult;
@@ -230,6 +232,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return 'added';
   }
 
+  function addMonitoredBatch(games: MonitoredGame[]): { added: number; full: boolean } {
+    const cur = monitoredRef.current;
+    const existingIds = new Set(cur.map((g) => g.id));
+    const toAdd: MonitoredGame[] = [];
+    let full = false;
+    for (const g of games) {
+      if (existingIds.has(g.id)) continue;
+      if (cur.length + toAdd.length >= MAX_MONITORED) {
+        full = true;
+        break;
+      }
+      existingIds.add(g.id);
+      toAdd.push(g);
+    }
+    if (toAdd.length === 0) return { added: 0, full };
+    const next = [...toAdd, ...cur];
+    monitoredRef.current = next;
+    setMonitored(next);
+    saveMonitored(next);
+    if (uid) {
+      for (const g of toAdd) {
+        void saveCloudMonitored(uid, g).catch((e) => {
+          console.error('[AppProvider] saveCloudMonitored failed:', e);
+        });
+      }
+    }
+    return { added: toAdd.length, full };
+  }
+
   function removeMonitored(id: string) {
     const next = monitoredRef.current.filter((g) => g.id !== id);
     monitoredRef.current = next;
@@ -239,6 +270,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       void deleteCloudMonitored(uid, id).catch((e) => {
         console.error('[AppProvider] deleteCloudMonitored failed:', e);
       });
+    }
+  }
+
+  function removeMonitoredBatch(ids: string[]) {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const next = monitoredRef.current.filter((g) => !idSet.has(g.id));
+    monitoredRef.current = next;
+    setMonitored(next);
+    saveMonitored(next);
+    if (uid) {
+      for (const id of idSet) {
+        void deleteCloudMonitored(uid, id).catch((e) => {
+          console.error('[AppProvider] deleteCloudMonitored failed:', e);
+        });
+      }
     }
   }
 
@@ -360,7 +407,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const value: AppState = {
     analysis, threshold, raw, competitionId, usedGapFill, analyzeError, picks, slip, monitored,
     setResult, rerun, analyzeItem, refreshPicks, addPickRecord, patchPickRecord, deletePickRecord,
-    addMonitored, removeMonitored, isMonitored,
+    addMonitored, addMonitoredBatch, removeMonitored, removeMonitoredBatch, isMonitored,
     addLeg, removeLeg, clearSlip, savePickNow, addAnalysisToSlip, notify,
     analysisSession, sheetOpen, formResetKey, openSheet, closeSheet, clearAnalysis, finishSave, finishSlip, finishBoth,
   };

@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Suspense, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useSearchParams } from 'next/navigation';
 import type { TeamLive } from '@/lib/livefeed';
 import { allCompetitions } from '@/lib/registry';
 import { loadSettings } from '@/lib/settings';
@@ -42,7 +43,9 @@ const SPLIT = { display: 'flex', justifyContent: 'space-between', alignItems: 'b
 const ROW = { width: '100%', minHeight: 52, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '8px 4px', color: 'var(--text)', font: 'inherit', textAlign: 'left', cursor: 'pointer' } as const;
 const noEnter = (e: KeyboardEvent<HTMLElement>) => { if (e.key === 'Enter') e.preventDefault(); };
 
-export default function LivePage() {
+function LivePageInner() {
+  const searchParams = useSearchParams();
+  const deepLinkedRef = useRef(false);
   const { refreshAccount } = useAuth();
   const { addLeg, addPickRecord, picks, notify, addMonitored, removeMonitored, isMonitored } = useApp();
   const [outcomes, setOutcomes] = useState<Record<string, LegOutcome>>({});
@@ -70,13 +73,56 @@ export default function LivePage() {
 
   useEffect(() => {
     setMaxPct(loadSettings().maxPct);
+    const qComp = searchParams.get('comp')?.trim() ?? '';
+    const qMatch = searchParams.get('match')?.trim() ?? '';
+    const comps = allCompetitions();
+    const validQComp = qComp && comps.some((c) => c.id === qComp) ? qComp : '';
+    if (validQComp && qMatch && !deepLinkedRef.current) {
+      deepLinkedRef.current = true;
+      setLeague(validQComp);
+      setMatch(qMatch);
+      try { window.localStorage.setItem(LEAGUE_KEY, validQComp); } catch { /* storage unavailable */ }
+      void (async () => {
+        setFeedBusy(true);
+        try {
+          const d = await (await fetch(`/api/livefeed?comp=${encodeURIComponent(validQComp)}`)).json();
+          const list = Array.isArray(d?.matches) ? (d.matches as FeedMatch[]) : [];
+          const sp = splitMatch(qMatch);
+          const norm = (s: string) => s.trim().toLowerCase();
+          const found = sp
+            ? list.find((m) =>
+                (norm(m.home).includes(norm(sp[0])) || norm(sp[0]).includes(norm(m.home))) &&
+                (norm(m.away).includes(norm(sp[1])) || norm(sp[1]).includes(norm(m.away))))
+            : undefined;
+          if (found) {
+            setMatch(`${found.home} vs ${found.away}`);
+            setF((s) => ({
+              ...s,
+              ...(found.minute !== null ? { minute: clamp(found.minute, 1, 120) } : {}),
+              hg: clamp(found.homeGoals, 0, 20),
+              ag: clamp(found.awayGoals, 0, 20),
+              ...(found.homeReds !== null ? { hr: clamp(found.homeReds, 0, 4) } : {}),
+              ...(found.awayReds !== null ? { ar: clamp(found.awayReds, 0, 4) } : {}),
+            }));
+            setRedNote(found.homeReds === null || found.awayReds === null);
+            setPicked(found.stats ? { home: found.home, away: found.away, stats: found.stats, at: new Date().toTimeString().slice(0, 8) } : null);
+          } else if (list.length > 0) {
+            setFeed({ comp: validQComp, list, msg: String(d?.note || ''), failed: false });
+          }
+        } catch { /* leave user-filled match ready */ }
+        setFeedBusy(false);
+      })();
+    } else {
+      try {
+        const v = window.localStorage.getItem(LEAGUE_KEY) ?? '';
+        if (v && comps.some((c) => c.id === v)) setLeague(v);
+      } catch { /* storage unavailable */ }
+    }
     try {
-      const v = window.localStorage.getItem(LEAGUE_KEY) ?? '';
-      if (v && allCompetitions().some((c) => c.id === v)) setLeague(v);
       const mf = window.localStorage.getItem(MINFAIR_KEY);
       if (mf) setMinFair(parseFair(mf).toFixed(2));
     } catch { /* storage unavailable */ }
-  }, []);
+  }, [searchParams]);
 
   const upd = (k: Key) => (n: number) => setF((s) => ({ ...s, [k]: n }));
   function chooseLeague(id: string) {
@@ -442,5 +488,13 @@ export default function LivePage() {
         <Notice tone="info">Live v3 uses pre-match stats + live shots/SoT tempo, pressure, fouls pace, and estimated stoppage time. Compare our fair odds against your sportsbook (live margin is usually 7–10%).</Notice>
       </div>
     </main>
+  );
+}
+
+export default function LivePage() {
+  return (
+    <Suspense fallback={<main><PageHeader eyebrow="Live" title="Live picks" subtitle="Reprices the bets for the rest of the match." /></main>}>
+      <LivePageInner />
+    </Suspense>
   );
 }

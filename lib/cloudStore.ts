@@ -388,7 +388,7 @@ export async function saveCloudSettings(uid: string, s: CloudSettings): Promise<
 export async function loadCloudMonitored(uid: string): Promise<MonitoredGame[]> {
   const path = `users/${uid}/monitored`;
   try {
-    const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(100));
     const snap = await getDocs(q);
     const items: MonitoredGame[] = [];
     for (const d of snap.docs) {
@@ -416,6 +416,10 @@ export async function loadCloudMonitored(uid: string): Promise<MonitoredGame[]> 
         ...(typeof data.market === 'string' ? { market: data.market } : {}),
         ...(typeof data.side === 'string' ? { side: data.side } : {}),
         ...(typeof data.line === 'number' ? { line: data.line } : {}),
+        ...(typeof data.ticketId === 'string' && data.ticketId ? { ticketId: data.ticketId } : {}),
+        ...(typeof data.ticketTitle === 'string' && data.ticketTitle ? { ticketTitle: data.ticketTitle } : {}),
+        ...(typeof data.ticketOdds === 'number' ? { ticketOdds: data.ticketOdds } : {}),
+        ...(typeof data.ticketProb === 'number' ? { ticketProb: data.ticketProb } : {}),
         addedAt: typeof data.addedAt === 'number' ? data.addedAt : Date.now(),
       });
     }
@@ -452,6 +456,17 @@ export async function saveCloudMonitored(uid: string, g: MonitoredGame): Promise
   if (typeof g.side === 'string' && g.side) payload.side = g.side.slice(0, 20);
   const line = clampNum(g.line, -50, 50);
   if (line !== undefined) payload.line = line;
+  if (typeof g.ticketId === 'string' && g.ticketId) {
+    const cleanTicketId = g.ticketId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 128);
+    if (SAFE_ID_RE.test(cleanTicketId)) payload.ticketId = cleanTicketId;
+  }
+  if (typeof g.ticketTitle === 'string' && g.ticketTitle) {
+    payload.ticketTitle = g.ticketTitle.slice(0, 80);
+  }
+  const ticketOdds = clampNum(g.ticketOdds, 1.01, 100000);
+  if (ticketOdds !== undefined) payload.ticketOdds = ticketOdds;
+  const ticketProb = clampNum(g.ticketProb, 0, 1);
+  if (ticketProb !== undefined) payload.ticketProb = ticketProb;
 
   try {
     await setDoc(doc(db, 'users', uid, 'monitored', gameId), payload);

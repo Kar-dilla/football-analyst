@@ -130,7 +130,7 @@ service cloud.firestore {
 
     function isValidMonitoredGame(data, userId, gameId) {
       return data.keys().hasAll(['ownerId', 'gameId', 'competitionId', 'home', 'away', 'match', 'kickoff', 'label', 'probability', 'addedAt', 'createdAt'])
-        && data.keys().hasOnly(['ownerId', 'gameId', 'competitionId', 'competitionName', 'home', 'away', 'match', 'kickoff', 'label', 'probability', 'fairOdds', 'bookOdds', 'market', 'side', 'line', 'addedAt', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'gameId', 'competitionId', 'competitionName', 'home', 'away', 'match', 'kickoff', 'label', 'probability', 'fairOdds', 'bookOdds', 'market', 'side', 'line', 'ticketId', 'ticketTitle', 'ticketOdds', 'ticketProb', 'addedAt', 'createdAt'])
         && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid
         && data.gameId is string && data.gameId == gameId && isValidId(data.gameId)
         && data.competitionId is string && data.competitionId.size() >= 1 && data.competitionId.size() <= 64
@@ -146,6 +146,10 @@ service cloud.firestore {
         && isOptionalString(data, 'market', 40)
         && isOptionalString(data, 'side', 20)
         && isOptionalNumber(data, 'line', -50, 50)
+        && (!('ticketId' in data) || isValidId(data.ticketId))
+        && isOptionalString(data, 'ticketTitle', 80)
+        && isOptionalNumber(data, 'ticketOdds', 1.01, 100000)
+        && isOptionalNumber(data, 'ticketProb', 0, 1)
         && data.addedAt is number && data.addedAt >= 0 && data.addedAt <= 9999999999999
         && data.createdAt is timestamp;
     }

@@ -13,7 +13,7 @@ import { fetchPrices, priceKey } from '@/lib/pricesClient';
 import type { Price } from '@/lib/pricesClient';
 import { resultKey } from '@/lib/settleLeg';
 import type { LegOutcome } from '@/lib/settleLeg';
-import { monitoredFromDailyLeg, monitorIdOf } from '@/lib/monitor';
+import { monitoredFromDailyLeg, monitoredFromTicket, monitorIdOf, ticketIdOf, ticketLegMonitorId } from '@/lib/monitor';
 import { DAILY_KEY, loadStored, saveStored } from '@/lib/slipStore';
 import { EmptyState, Notice, Stat } from '@/components/ui';
 
@@ -141,7 +141,7 @@ const GRID2 = { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))
 const FILTER_LABEL = { fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--muted)' } as const;
 
 export default function DailySlips() {
-  const { addLeg, addMonitored, removeMonitored, isMonitored, notify } = useApp();
+  const { addLeg, addMonitored, addMonitoredBatch, removeMonitored, removeMonitoredBatch, isMonitored, notify } = useApp();
   const [scan, setScan] = useState<Scan | null>(cache?.scan ?? null);
   const [saved, setSaved] = useState<{ legs: DailyLeg[]; draws: DailyLeg[] }>({ legs: cache?.games ?? [], draws: cache?.drawGames ?? [] });
   const [progress, setProgress] = useState<{ n: number; m: number; found: number; d: number; k: number } | null>(null);
@@ -318,7 +318,7 @@ export default function DailySlips() {
     }
     const r = addMonitored(monitoredFromDailyLeg(l));
     if (r === 'full') {
-      notify('Monitor list is full (50 games)');
+      notify('Monitor list is full (100 legs)');
       return;
     }
     notify('Added to Monitor — track in Slips → Monitor');
@@ -326,6 +326,39 @@ export default function DailySlips() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ legs: [l] }),
+    }).then(async (resp) => {
+      if (!resp.ok) return;
+      const j = (await resp.json()) as { results?: Record<string, LegOutcome> };
+      if (j.results) setResults((prev) => ({ ...prev, ...j.results }));
+    }).catch(() => undefined);
+  }
+
+  function isTicketMonitored(title: string, legs: DailyLeg[]): boolean {
+    if (legs.length === 0) return false;
+    const tid = ticketIdOf(title, legs);
+    return legs.every((l) => isMonitored(ticketLegMonitorId(tid, l)));
+  }
+
+  function toggleMonitorTicket(title: string, legs: DailyLeg[], ticketOdds: number, ticketProb: number) {
+    if (legs.length === 0) return;
+    const { ticketId, games } = monitoredFromTicket(title, legs, ticketOdds, ticketProb);
+    const ids = games.map((g) => g.id);
+    if (ids.every((id) => isMonitored(id))) {
+      removeMonitoredBatch(ids);
+      notify(`Removed ${title} from Monitor`);
+      return;
+    }
+    const r = addMonitoredBatch(games);
+    if (r.full && r.added === 0) {
+      notify('Monitor list is full (100 legs)');
+      return;
+    }
+    notify(r.full ? `Added ${r.added} legs (Monitor list full)` : `Monitoring full ticket: ${title} (${games.length} ${games.length === 1 ? 'leg' : 'legs'})`);
+    void ticketId;
+    void apiFetch('/api/results', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ legs }),
     }).then(async (resp) => {
       if (!resp.ok) return;
       const j = (await resp.json()) as { results?: Record<string, LegOutcome> };
@@ -343,6 +376,20 @@ export default function DailySlips() {
         style={{ minHeight: 26, padding: '0 8px', fontSize: 11, flex: 'none' }}
       >
         {watching ? 'Monitoring' : 'Add and monitor'}
+      </button>
+    );
+  }
+
+  function monitorTicketButton(title: string, legs: DailyLeg[], ticketOdds: number, ticketProb: number) {
+    const watching = isTicketMonitored(title, legs);
+    return (
+      <button
+        type="button"
+        className={watching ? 'btn ghost' : 'btn secondary'}
+        onClick={() => toggleMonitorTicket(title, legs, ticketOdds, ticketProb)}
+        style={{ flex: 1, minWidth: 160 }}
+      >
+        {watching ? 'Monitoring ticket (remove)' : 'Add and monitor ticket'}
       </button>
     );
   }
@@ -1024,7 +1071,7 @@ export default function DailySlips() {
                       <div style={{ minWidth: 0 }}>
                         <div className="row" style={{ gap: 6, marginBottom: 2, flexWrap: 'wrap' }}>
                           <span className="label">{l.match}</span>
-                          {outcomeBadge(l, isMonitored(monitorIdOf(l)))}
+                          {outcomeBadge(l, isTicketMonitored(`Target ~${s.target}`, s.legs))}
                         </div>
                         <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
                         {outcomeDetail(l)}
@@ -1035,9 +1082,6 @@ export default function DailySlips() {
                             {l.referee ? `Ref: ${l.referee}` : ''}
                           </div>
                         )}
-                        <div className="row" style={{ gap: 6, marginTop: 6 }}>
-                          {monitorButton(l)}
-                        </div>
                       </div>
                       <div className="num" style={{ fontWeight: 700, textAlign: 'right', flex: 'none' }}>
                         {Math.round(l.probability * 100)}%
@@ -1082,7 +1126,15 @@ export default function DailySlips() {
                   );
                 })}
               </div>
-              <button type="button" className="btn" onClick={() => addSlip(s)}>Add to slip</button>
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className="btn" style={{ flex: 1, minWidth: 130 }} onClick={() => addSlip(s)}>Add to slip</button>
+                {monitorTicketButton(
+                  `Target ~${s.target}`,
+                  s.legs,
+                  s.legs.reduce((a, l) => a * bookOddOf(l, scan.filters.estMargin ?? DEFAULT_EST_MARGIN).odd, 1),
+                  s.probability,
+                )}
+              </div>
             </>
           )}
           <div className="muted">Tap any leg&apos;s Est/Book odd to type your sportsbook&apos;s exact price and rebuild live. No guarantees.</div>
@@ -1124,21 +1176,21 @@ export default function DailySlips() {
                     {s.legs.map((l) => (
                       <div key={l.match + l.label} style={ROW}>
                         <div style={{ minWidth: 0 }}>
-                          <div className="row" style={{ gap: 6, marginBottom: 2, flexWrap: 'wrap' }}>
-                            <span className="label">{l.match}</span>
-                            {outcomeBadge(l, isMonitored(monitorIdOf(l)))}
-                          </div>
-                          <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
-                          {outcomeDetail(l)}
-                          <div className="row" style={{ gap: 6, marginTop: 6 }}>
-                            {monitorButton(l)}
-                          </div>
+                        <div className="row" style={{ gap: 6, marginBottom: 2, flexWrap: 'wrap' }}>
+                          <span className="label">{l.match}</span>
+                          {outcomeBadge(l, isTicketMonitored(s.day ? `All draws (${dayLabel(s.day)})` : 'All draws', s.legs))}
                         </div>
-                        <span className="num" style={{ fontWeight: 700, textAlign: 'right' }}>{Math.round(l.probability * 100)}%</span>
+                        <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
+                        {outcomeDetail(l)}
                       </div>
-                    ))}
-                  </div>
-                  <button type="button" className="btn" onClick={() => addSlip(s)}>Add to slip</button>
+                      <span className="num" style={{ fontWeight: 700, textAlign: 'right' }}>{Math.round(l.probability * 100)}%</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                  <button type="button" className="btn" style={{ flex: 1, minWidth: 130 }} onClick={() => addSlip(s)}>Add to slip</button>
+                  {monitorTicketButton(s.day ? `All draws (${dayLabel(s.day)})` : 'All draws', s.legs, s.odds, s.probability)}
+                </div>
                 </>
               )}
               <div className="muted">Fair odds from the model, not bookmaker prices. No guarantees.</div>

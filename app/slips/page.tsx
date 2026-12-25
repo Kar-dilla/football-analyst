@@ -12,10 +12,11 @@ type Mode = 'daily' | 'live' | 'monitor';
 export default function SlipsPage() {
   const [mode, setMode] = useState<Mode>('daily');
   const { monitored } = useApp();
+  const monitoredCount = new Set(monitored.map((g) => g.ticketId ?? g.id)).size;
   const options: { id: Mode; label: string }[] = [
     { id: 'daily', label: 'Daily' },
     { id: 'live', label: 'Live' },
-    { id: 'monitor', label: monitored.length > 0 ? `Monitor (${monitored.length})` : 'Monitor' },
+    { id: 'monitor', label: monitoredCount > 0 ? `Monitor (${monitoredCount})` : 'Monitor' },
   ];
   return (
     <main>
