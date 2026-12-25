@@ -93,7 +93,29 @@ async function one(m: LiveMatch, cid: string, name: string, f: F): Promise<Daily
     }
     if (!best) return null;
     const now = new Date().toISOString();
-    return { match: `${home} vs ${away}`, home, away, kickoff: now, competitionId: cid, competitionName: name, label: best.label, probability: best.probability, minute, score: `${m.homeGoals}-${m.awayGoals}`, pricedAt: now };
+    return {
+      match: `${home} vs ${away}`,
+      home,
+      away,
+      kickoff: now,
+      competitionId: cid,
+      competitionName: name,
+      group: best.group,
+      ...(best.market ? { market: best.market } : {}),
+      ...(best.side ? { side: best.side } : {}),
+      ...(typeof best.line === 'number' ? { line: best.line } : {}),
+      fairOdds: best.fairOdds,
+      ...(typeof res?.sampleSize === 'number' ? { sampleSize: res.sampleSize } : {}),
+      ...(res?.tier ? { tier: res.tier } : {}),
+      ...(typeof res?.hasStrengths === 'boolean' ? { hasStrengths: res.hasStrengths } : {}),
+      ...(res?.tempo ? { liveTempo: res.tempo.multiplier } : {}),
+      ...(res?.dataQuality ? { liveQuality: res.dataQuality } : {}),
+      label: best.label,
+      probability: best.probability,
+      minute,
+      score: `${m.homeGoals}-${m.awayGoals}`,
+      pricedAt: now,
+    };
   } catch {
     return null;
   }

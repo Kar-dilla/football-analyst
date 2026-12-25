@@ -44,7 +44,7 @@ export function buildLivePick(a: LivePickArgs): Pick | null {
   const analysis: Analysis = {
     query: { home: a.home, away: a.away, market: p.market, side: p.side, ...(p.line !== undefined ? { line: p.line } : {}), competitionId: a.competitionId, raw: `${a.home} vs ${a.away} — ${a.label} (live ${minute}')` },
     tier: getCompetition(a.competitionId)?.tier ?? 'C',
-    base: { market: p.market, probability: a.probability, method: 'live-v2', sampleSize: 0 },
+    base: { market: p.market, probability: a.probability, method: a.modelVersion ?? 'live-v3', sampleSize: 0 },
     probability: a.probability, probLow: a.probability, probHigh: a.probability,
     confidence: 'low', safe: a.probability >= threshold,
     drivers, tailRisks: ['The live model is untested'], flags: [], evidence: [], gaps: [], needs: [], sources: [],
@@ -54,7 +54,7 @@ export function buildLivePick(a: LivePickArgs): Pick | null {
     minute, homeGoals, awayGoals, homeReds, awayReds, label: a.label, group: a.group, fairOdds: a.fairOdds,
     ...(a.pressure ? { pressureHome: Math.round(50 + 50 * a.pressure.tilt), pressureWeight: a.pressure.weight } : {}),
     ...(a.stats ? { stats: { home: snap(a.stats.home), away: snap(a.stats.away) } } : {}),
-    modelVersion: a.modelVersion ?? 'live-v2',
+    modelVersion: a.modelVersion ?? 'live-v3',
   };
   return { id: uid(), threshold, usedGapFill: false, analysis, live };
 }

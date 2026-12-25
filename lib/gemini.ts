@@ -125,3 +125,116 @@ export async function searchMatchContextWithGemini(
     return { news: [], referee: null, sources: [] };
   }
 }
+
+export interface LiveSource {
+  url: string;
+  title?: string;
+}
+
+export interface LiveCommentary {
+  addedTime: string | null;
+  notes: string[];
+  sources: LiveSource[];
+  checkedAt: string;
+  model: 'gemini-4-hydrogen';
+}
+
+const LIVE_MODEL = 'gemini-4-hydrogen';
+const LIVE_TTL_MS = 2 * 60_000;
+const MAX_DAILY_LIVE_SEARCHES = 25;
+const liveSearchQuota = new Map<string, number>();
+
+function takeLiveSearchQuota(): boolean {
+  const today = new Date().toISOString().slice(0, 10);
+  const used = liveSearchQuota.get(today) ?? 0;
+  if (used >= MAX_DAILY_LIVE_SEARCHES) return false;
+  if (liveSearchQuota.size > 4) liveSearchQuota.clear();
+  liveSearchQuota.set(today, used + 1);
+  return true;
+}
+
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+export async function searchLiveCommentaryWithGemini(
+  home: string,
+  away: string,
+  competitionName: string,
+  minute?: number,
+): Promise<LiveCommentary> {
+  const ai = getClient();
+  const cacheKey = `gm:live:${competitionName}:${home}|${away}`.toLowerCase();
+  return getOrSet<LiveCommentary>(cacheKey, LIVE_TTL_MS, async () => {
+    if (!takeLiveSearchQuota()) {
+      throw new Error('HTTP_429');
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const minHint = typeof minute === 'number' && Number.isFinite(minute) && minute > 0
+      ? ` Around minute ${Math.round(minute)}'.`
+      : '';
+    const prompt =
+      `Today is ${today}. Live men's first-team football match: ${home} vs ${away} (${competitionName}).${minHint} ` +
+      `Search live text commentary blogs and sports reports (e.g. BBC, Sky Sports, The Guardian, ESPN) for: ` +
+      `1) Any officially announced or reported stoppage/added time for the current half (empty string if not reported). ` +
+      `2) Up to 4 short factual live match notes: injuries, substitutions, red cards, weather/pitch conditions, or clear tactical/momentum shifts. ` +
+      `Do NOT include betting odds, predictions, or tips. Do NOT invent events or cite past meetings. Ignore women's, youth, and reserve teams.`;
+
+    const interaction = await ai.interactions.create({
+      model: LIVE_MODEL,
+      system_instruction:
+        'You summarize verified live football match commentary from Google Search results. Return ONLY a JSON object with exact shape {"addedTime": string, "notes": string[]}. Leave addedTime as "" if stoppage time is not explicitly reported, and notes as [] if no current live commentary is available. Never include betting odds or advice. Keep each note under 220 characters.',
+      input: prompt,
+      tools: [{ type: 'google_search' }],
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    });
+
+    const seen = new Set<string>();
+    const sources: LiveSource[] = [];
+    for (const step of interaction.steps ?? []) {
+      if (step.type === 'model_output') {
+        for (const block of step.content ?? []) {
+          if (block.type === 'text') {
+            for (const ann of block.annotations ?? []) {
+              if (ann.type === 'url_citation' && ann.url && isSafeHttpUrl(ann.url) && !seen.has(ann.url)) {
+                seen.add(ann.url);
+                sources.push(ann.title ? { url: ann.url, title: String(ann.title).slice(0, 80) } : { url: ann.url });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const rawText = interaction.output_text?.trim() ?? '';
+    if (!rawText) throw new Error('GEMINI_EMPTY_OUTPUT');
+    const parsed = parseJsonObject(rawText) as { addedTime?: unknown; notes?: unknown };
+
+    const rawAdded = typeof parsed.addedTime === 'string' ? parsed.addedTime.trim().slice(0, 40) : '';
+    const addedTime =
+      rawAdded && !/unknown|unconfirmed|none|n\/a|not reported|tbd/i.test(rawAdded) ? rawAdded : null;
+
+    const notes = Array.isArray(parsed.notes)
+      ? parsed.notes
+          .filter((x): x is string => typeof x === 'string' && x.trim().length >= 10)
+          .map((s) => s.replace(/\s+/g, ' ').trim().slice(0, 240))
+          .filter((s) => !OFF_TOPIC.test(s))
+          .slice(0, 4)
+      : [];
+
+    return {
+      addedTime,
+      notes,
+      sources: sources.slice(0, 4),
+      checkedAt: new Date().toISOString(),
+      model: LIVE_MODEL,
+    };
+  });
+}
+
