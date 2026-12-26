@@ -22,6 +22,8 @@ export interface DailyLeg {
   newsNote?: string;
   shift?: number;
   newsChecked?: boolean;
+  injuriesCount?: number;
+  lineupsCount?: number;
   label: string;
   probability: number;
   minute?: number;

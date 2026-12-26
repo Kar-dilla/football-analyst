@@ -3,19 +3,50 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '@/components/AuthProvider';
 import { useApp } from '@/components/AppProvider';
-import { saveCloudPick } from '@/lib/cloudStore';
+import { saveCloudPick, updateUserBankroll } from '@/lib/cloudStore';
+import { loadSettings, saveSettings } from '@/lib/settings';
 import { loadPicks } from '@/lib/store';
-import { Notice } from '@/components/ui';
+import { Field, Notice } from '@/components/ui';
 
 export default function AccountPanel() {
   const { user, profile, authReady, signingIn, authError, signInWithGoogle, signOut } = useAuth();
   const { refreshPicks, notify } = useApp();
   const [localCount, setLocalCount] = useState(0);
   const [importing, setImporting] = useState(false);
+  const [bankroll, setBankroll] = useState('');
+  const [unitSize, setUnitSize] = useState('');
+  const [savingBank, setSavingBank] = useState(false);
 
   useEffect(() => {
     setLocalCount(loadPicks().length);
   }, [user]);
+
+  useEffect(() => {
+    const s = loadSettings();
+    const b = s.bankroll ?? profile?.bankroll;
+    const u = s.unitSize ?? profile?.unitSize;
+    if (typeof b === 'number' && b > 0) setBankroll(String(b));
+    if (typeof u === 'number' && u > 0) setUnitSize(String(u));
+  }, [profile?.bankroll, profile?.unitSize]);
+
+  async function saveBankrollPrefs() {
+    setSavingBank(true);
+    const bNum = parseFloat(bankroll);
+    const uNum = parseFloat(unitSize);
+    const cleanB = Number.isFinite(bNum) && bNum > 0 ? Math.min(10_000_000, Math.round(bNum * 100) / 100) : undefined;
+    const cleanU = Number.isFinite(uNum) && uNum > 0 ? Math.min(1_000_000, Math.round(uNum * 100) / 100) : undefined;
+    const cur = loadSettings();
+    saveSettings({
+      ...cur,
+      ...(cleanB !== undefined ? { bankroll: cleanB } : { bankroll: undefined }),
+      ...(cleanU !== undefined ? { unitSize: cleanU } : { unitSize: undefined }),
+    });
+    if (user) {
+      await updateUserBankroll(user.uid, cleanB, cleanU).catch(() => undefined);
+    }
+    notify('Bankroll & unit size saved');
+    setSavingBank(false);
+  }
 
   async function importLocal() {
     if (!user || importing) return;
@@ -38,6 +69,24 @@ export default function AccountPanel() {
 
   return (
     <div className="stack">
+      <div className="card stack">
+        <div className="eyebrow" style={{ color: 'var(--muted)' }}>Bankroll &amp; stake sizing</div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
+          <Field label="Bankroll (optional)" hint="Used for 1/4 Kelly stake amounts">
+            <input className="input" type="number" inputMode="decimal" min={0} step="any" placeholder="e.g. 500" value={bankroll} onChange={(e) => setBankroll(e.target.value)} />
+          </Field>
+          <Field label="Flat unit (optional)" hint="Default: 1% of bankroll">
+            <input className="input" type="number" inputMode="decimal" min={0} step="any" placeholder="e.g. 5" value={unitSize} onChange={(e) => setUnitSize(e.target.value)} />
+          </Field>
+        </div>
+        <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <button type="button" className="btn secondary sm" disabled={savingBank} onClick={() => void saveBankrollPrefs()}>
+            {savingBank ? 'Saving…' : 'Save stake settings'}
+          </button>
+          <span className="label">Capped at 3% per single · 1.5% on 4.00+ odds</span>
+        </div>
+      </div>
+
       {authReady && (
         <div className="card stack">
           <div className="eyebrow" style={{ color: 'var(--muted)' }}>Optional cloud backup</div>

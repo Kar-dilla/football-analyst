@@ -10,6 +10,11 @@ const VALID_MARKETS = new Set<MarketKind>([
   'goals_ou', 'btts', '1x2', 'double_chance', 'fh_goals_ou', 'sh_goals_ou',
   'corners_ou', 'cards_ou', 'window_goals', 'fh_subs', 'handicap',
   'fh_double_chance', 'sh_double_chance',
+  'home_goals_ou', 'away_goals_ou',
+  'home_fh_goals_ou', 'away_fh_goals_ou',
+  'home_sh_goals_ou', 'away_sh_goals_ou',
+  'home_yellows_ou', 'away_yellows_ou',
+  'home_corners_ou', 'away_corners_ou',
 ]);
 const VALID_SIDES = new Set<NonNullable<ParsedQuery['side']>>([
   'over', 'under', 'yes', 'no', '1', 'X', '2', '1X', 'X2', '12',
@@ -98,6 +103,77 @@ export function monitoredFromTicket(
 
 export function monitoredLogIdOf(g: Pick<MonitoredGame, 'id'>): string {
   return `mon-log-${g.id}`;
+}
+
+export function ticketLogIdOf(ticketId: string): string {
+  const safe = ticketId.replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 110) || 'ticket';
+  return `mon-tk-${safe}`;
+}
+
+export function pickFromMonitoredTicket(
+  ticketId: string,
+  title: string,
+  legs: MonitoredGame[],
+  result: 'won' | 'lost' | 'void',
+  ticketOdds?: number,
+  ticketProb?: number,
+): PickRecord | null {
+  if (legs.length === 0) return null;
+  const prodProb = legs.reduce((a, l) => a * Math.min(0.999, Math.max(0.01, l.probability)), 1);
+  const p = typeof ticketProb === 'number' && Number.isFinite(ticketProb)
+    ? Math.min(0.99, Math.max(0.001, ticketProb))
+    : Math.min(0.99, Math.max(0.001, prodProb));
+  const rawFair = 1 / p;
+  const fairOdds = Math.min(1000, Math.max(1.01, Math.round(rawFair * 100) / 100));
+  const prodOdds = legs.reduce(
+    (a, l) => a * (typeof l.bookOdds === 'number' && l.bookOdds >= 1.01 ? l.bookOdds : typeof l.fairOdds === 'number' && l.fairOdds >= 1.01 ? l.fairOdds : 1 / Math.max(0.01, l.probability)),
+    1,
+  );
+  const rawOdds = typeof ticketOdds === 'number' && Number.isFinite(ticketOdds) && ticketOdds >= 1.01 ? ticketOdds : prodOdds;
+  const odds = Math.min(1000, Math.max(1.01, Math.round(rawOdds * 100) / 100));
+  const now = new Date().toISOString();
+  const cleanTitle = (title.trim() || 'Ticket').slice(0, 80);
+  const firstComp = legs[0].competitionId;
+
+  return {
+    id: ticketLogIdOf(ticketId),
+    threshold: 0.5,
+    usedGapFill: false,
+    odds,
+    fairOdds,
+    result,
+    settledAt: now,
+    analysis: {
+      query: {
+        home: cleanTitle,
+        away: `${legs.length} ${legs.length === 1 ? 'leg' : 'legs'}`,
+        market: '1x2',
+        side: '1',
+        competitionId: firstComp,
+        raw: `${cleanTitle} (${legs.length} legs)`,
+      },
+      tier: getCompetition(firstComp)?.tier ?? 'C',
+      base: {
+        market: 'ticket' as unknown as MarketKind,
+        probability: p,
+        method: 'monitor-ticket',
+        sampleSize: legs.length,
+      },
+      probability: p,
+      probLow: p,
+      probHigh: p,
+      confidence: 'medium',
+      safe: p >= 0.7,
+      drivers: legs.slice(0, 12).map((l) => `${l.match}: ${l.label}`),
+      tailRisks: [],
+      flags: [],
+      evidence: [],
+      gaps: [],
+      needs: [],
+      sources: [],
+      createdAt: legs[0].kickoff || now,
+    },
+  };
 }
 
 export function monitoredLiveHref(g: Pick<MonitoredGame, 'competitionId' | 'match'>): string {

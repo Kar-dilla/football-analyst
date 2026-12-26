@@ -20,6 +20,9 @@ import type { SlipLeg } from '@/lib/slip';
 import { useApp } from '@/components/AppProvider';
 import { apiFetch } from '@/lib/apiFetch';
 import { monitoredFromDailyLeg, monitoredFromTicket, monitorIdOf, ticketIdOf, ticketLegMonitorId } from '@/lib/monitor';
+import { loadSettings } from '@/lib/settings';
+import { formatAmt, suggestStake } from '@/lib/stake';
+import type { BankrollPrefs } from '@/lib/stake';
 import { resultKey } from '@/lib/settleLeg';
 import type { LegOutcome } from '@/lib/settleLeg';
 import { LIVE_KEY, loadStored, saveStored } from '@/lib/slipStore';
@@ -205,6 +208,11 @@ export default function LiveSlips() {
   const [editVal, setEditVal] = useState('');
   const [results, setResults] = useState<Record<string, LegOutcome>>({});
   const [checkingResults, setCheckingResults] = useState(false);
+  const [bankPrefs, setBankPrefs] = useState<BankrollPrefs>({});
+  useEffect(() => {
+    const s = loadSettings();
+    setBankPrefs({ bankroll: s.bankroll, unitSize: s.unitSize });
+  }, []);
   const [now, setNow] = useState(() => Date.now());
   const cancelled = useRef(false);
   const ctl = useRef<AbortController | null>(null);
@@ -754,6 +762,17 @@ export default function LiveSlips() {
                           </span>
                         )}
                       </div>
+                      {(() => {
+                        const st = info.real ? suggestStake(l.probability, info.odd, bankPrefs) : null;
+                        if (st) {
+                          return <div className="label" style={{ color: st.positiveEdge ? 'var(--ok)' : 'var(--muted)' }}>{st.text}</div>;
+                        }
+                        if (bankPrefs.unitSize || bankPrefs.bankroll) {
+                          const flat = bankPrefs.unitSize ?? (bankPrefs.bankroll ? bankPrefs.bankroll * 0.01 : 0);
+                          return flat > 0 ? <div className="label" style={{ color: 'var(--muted)' }}>Flat unit: {formatAmt(flat)} (tap Est odd for 1/4 Kelly)</div> : null;
+                        }
+                        return null;
+                      })()}
                       <div className="row" style={{ gap: 6, marginTop: 6 }}>
                         <button
                           type="button"
@@ -808,6 +827,20 @@ export default function LiveSlips() {
                 <Stat label="Win chance" value={`${winText(s)}%`} tone={s.probability < 0.5 ? 'warn' : 'ok'} />
               </div>
               <div className="muted">About 1 in {oneIn(s)} · {s.note}</div>
+              {(() => {
+                const margin = scan.filters.estMargin ?? DEFAULT_LIVE_MARGIN;
+                const liveProd = s.legs.reduce((a, l) => a * bookOddOf(l, margin).odd, 1);
+                const allReal = s.legs.every((l) => bookOddOf(l, margin).real);
+                if (allReal) {
+                  const st = suggestStake(s.probability, liveProd, bankPrefs);
+                  return <div className="label" style={{ color: st.positiveEdge ? 'var(--ok)' : 'var(--muted)', fontWeight: 600 }}>{st.text}</div>;
+                }
+                const flat = bankPrefs.unitSize ?? (bankPrefs.bankroll ? bankPrefs.bankroll * 0.01 : 0);
+                if (flat > 0) {
+                  return <div className="label" style={{ color: 'var(--muted)' }}>Flat unit: {formatAmt(flat)} · Enter live odds for 1/4 Kelly sizing</div>;
+                }
+                return null;
+              })()}
               {(s.sharedWith ?? []).filter((x) => x.count > 0).map((x) => (
                 <div key={x.target} className="muted" style={{ color: '#b45309', fontWeight: 600 }}>Shares {x.count} {x.count === 1 ? 'leg' : 'legs'} with the ~{x.target} slip</div>
               ))}

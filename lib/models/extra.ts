@@ -5,7 +5,6 @@ import { scoreGrid } from '@/lib/models/poisson';
 const clamp = (p: number) => Math.min(1, Math.max(0, p));
 const isNum = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
 const FH_SHARE = 0.446;
-const SH_SHARE = 0.554;
 
 type Side = ParsedQuery['side'];
 
@@ -32,7 +31,10 @@ function halfDcProb(data: MatchData, first: boolean, side: Side): number | null 
   if (!home || !away || !(leagueAvg.fhGoals > 0) || !isNum(home.fhGf) || !isNum(away.fhGf)) return null;
   const xg = expectedGoals(data);
   if (!xg) return null;
-  const s = first ? FH_SHARE : SH_SHARE;
+  const fhShare = leagueAvg.goals > 0 && leagueAvg.fhGoals > 0
+    ? Math.min(0.55, Math.max(0.35, leagueAvg.fhGoals / leagueAvg.goals))
+    : FH_SHARE;
+  const s = first ? fhShare : 1 - fhShare;
   const grid = scoreGrid(xg.lh * s, xg.la * s, 10);
   let p = 0;
   grid.forEach((row, h) => row.forEach((v, a) => { if (side === '1X' ? h >= a : a >= h) p += v; }));

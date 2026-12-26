@@ -29,6 +29,16 @@ export function betLabel(q: ParsedQuery): string {
     case 'fh_subs':
       if (!side) return q.raw;
       return side === 'under' || side === 'no' ? 'No first-half substitution' : 'A first-half substitution';
+    case 'home_goals_ou': return home ? `${home} ${ou('goals')}` : ou('home goals');
+    case 'away_goals_ou': return away ? `${away} ${ou('goals')}` : ou('away goals');
+    case 'home_fh_goals_ou': return home ? `${home} ${ou('goals', ' (1st half)')}` : ou('home goals', ' (1st half)');
+    case 'away_fh_goals_ou': return away ? `${away} ${ou('goals', ' (1st half)')}` : ou('away goals', ' (1st half)');
+    case 'home_sh_goals_ou': return home ? `${home} ${ou('goals', ' (2nd half)')}` : ou('home goals', ' (2nd half)');
+    case 'away_sh_goals_ou': return away ? `${away} ${ou('goals', ' (2nd half)')}` : ou('away goals', ' (2nd half)');
+    case 'home_yellows_ou': return home ? `${home} ${ou('yellow cards')}` : ou('home yellow cards');
+    case 'away_yellows_ou': return away ? `${away} ${ou('yellow cards')}` : ou('away yellow cards');
+    case 'home_corners_ou': return home ? `${home} ${ou('corners')}` : ou('home corners');
+    case 'away_corners_ou': return away ? `${away} ${ou('corners')}` : ou('away corners');
     default:
       return q.raw;
   }

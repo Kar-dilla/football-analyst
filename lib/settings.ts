@@ -11,7 +11,12 @@ export const DEFAULT_ALLOWED: AllowedLines = {
   cards: range(1.5, 6.5, 1.5, 6.5),
 };
 
-type Settings = { allowed: AllowedLines; maxPct: number };
+export type Settings = {
+  allowed: AllowedLines;
+  maxPct: number;
+  bankroll?: number;
+  unitSize?: number;
+};
 const GROUPS = Object.keys(DEFAULT_ALLOWED) as (keyof AllowedLines)[];
 const FIELDS = ['overMin', 'overMax', 'underMin', 'underMax'] as const;
 
@@ -28,6 +33,12 @@ export function loadSettings(): Settings {
       }
     }
     if (typeof p.maxPct === 'number' && p.maxPct >= 50 && p.maxPct <= 100) out.maxPct = p.maxPct;
+    if (typeof p.bankroll === 'number' && Number.isFinite(p.bankroll) && p.bankroll >= 0 && p.bankroll <= 10_000_000) {
+      out.bankroll = p.bankroll;
+    }
+    if (typeof p.unitSize === 'number' && Number.isFinite(p.unitSize) && p.unitSize >= 0 && p.unitSize <= 1_000_000) {
+      out.unitSize = p.unitSize;
+    }
   } catch { /* malformed: keep defaults */ }
   return out;
 }

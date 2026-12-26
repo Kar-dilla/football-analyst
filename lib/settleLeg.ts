@@ -179,6 +179,70 @@ export function gradeLeg(leg: DailyLeg, match: ScoreboardResult): LegOutcome {
       }
       break;
     }
+    case 'home_goals_ou':
+      verdict = gradeOverUnder(match.homeGoals, side, line);
+      detail = `${ft} (${match.home} ${match.homeGoals})`;
+      break;
+    case 'away_goals_ou':
+      verdict = gradeOverUnder(match.awayGoals, side, line);
+      detail = `${ft} (${match.away} ${match.awayGoals})`;
+      break;
+    case 'home_fh_goals_ou':
+      if (match.htHome !== null) {
+        verdict = gradeOverUnder(match.htHome, side, line);
+        detail = `${htStr} · ${ft}`;
+      }
+      break;
+    case 'away_fh_goals_ou':
+      if (match.htAway !== null) {
+        verdict = gradeOverUnder(match.htAway, side, line);
+        detail = `${htStr} · ${ft}`;
+      }
+      break;
+    case 'home_sh_goals_ou':
+      if (shHome !== null) {
+        verdict = gradeOverUnder(shHome, side, line);
+        detail = `${shStr} · ${ft}`;
+      }
+      break;
+    case 'away_sh_goals_ou':
+      if (shAway !== null) {
+        verdict = gradeOverUnder(shAway, side, line);
+        detail = `${shStr} · ${ft}`;
+      }
+      break;
+    case 'home_yellows_ou':
+      if (typeof match.homeYellows === 'number') {
+        verdict = gradeOverUnder(match.homeYellows, side, line);
+        detail = `${match.home} ${match.homeYellows}Y · ${ft}`;
+      } else {
+        detail = `${ft} · no yellow card count`;
+      }
+      break;
+    case 'away_yellows_ou':
+      if (typeof match.awayYellows === 'number') {
+        verdict = gradeOverUnder(match.awayYellows, side, line);
+        detail = `${match.away} ${match.awayYellows}Y · ${ft}`;
+      } else {
+        detail = `${ft} · no yellow card count`;
+      }
+      break;
+    case 'home_corners_ou':
+      if (typeof match.homeCorners === 'number') {
+        verdict = gradeOverUnder(match.homeCorners, side, line);
+        detail = `${match.home} ${match.homeCorners} corners · ${ft}`;
+      } else {
+        detail = `${ft} · no corner count`;
+      }
+      break;
+    case 'away_corners_ou':
+      if (typeof match.awayCorners === 'number') {
+        verdict = gradeOverUnder(match.awayCorners, side, line);
+        detail = `${match.away} ${match.awayCorners} corners · ${ft}`;
+      } else {
+        detail = `${ft} · no corner count`;
+      }
+      break;
     default:
       break;
   }

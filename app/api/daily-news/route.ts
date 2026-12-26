@@ -35,6 +35,8 @@ export interface NewsPatch {
   newsNote?: string;
   referee?: string;
   newsChecked: boolean;
+  injuriesCount?: number;
+  lineupsCount?: number;
   dropped?: boolean;
 }
 
@@ -113,7 +115,9 @@ export async function POST(req: Request) {
             ...(chosen.note ? { newsNote: chosen.note } : {}),
           } : {}),
           ...(res.referee ? { referee: res.referee } : {}),
-          newsChecked: !!res.newsApplied || !!res.referee,
+          ...(res.injuriesCount ? { injuriesCount: res.injuriesCount } : {}),
+          ...(res.lineupsCount ? { lineupsCount: res.lineupsCount } : {}),
+          newsChecked: !!res.newsApplied || (res.injuriesCount ?? 0) > 0 || (res.lineupsCount ?? 0) > 0,
           ...(dropped ? { dropped: true } : {}),
         };
       } catch {

@@ -7,6 +7,11 @@ type Side = NonNullable<ParsedQuery['side']>;
 const MARKETS: MarketKind[] = [
   'goals_ou', 'btts', '1x2', 'double_chance', 'fh_goals_ou',
   'sh_goals_ou', 'corners_ou', 'cards_ou', 'window_goals', 'fh_subs',
+  'home_goals_ou', 'away_goals_ou',
+  'home_fh_goals_ou', 'away_fh_goals_ou',
+  'home_sh_goals_ou', 'away_sh_goals_ou',
+  'home_yellows_ou', 'away_yellows_ou',
+  'home_corners_ou', 'away_corners_ou',
 ];
 const SIDES: Side[] = ['over', 'under', 'yes', 'no', '1', 'X', '2', '1X', 'X2', '12'];
 
@@ -30,6 +35,7 @@ function systemPrompt(): string {
     '- A team name followed by "win", "to win", "wins" or "straight win" -> market 1x2; side "1" if that team is the first-named (home) team, "2" if it is the second-named (away) team.',
     '- "draw" or "tie" -> market 1x2, side "X".',
     '- "<team> or draw", "<team> double chance" or "<team> DC" -> market double_chance; side "1X" for the home team, "X2" for the away team. "either team to win" or "no draw" -> side "12".',
+    '- Individual team totals (side "over" or "under"): use home_* for the first-named team and away_* for the second-named team: home_goals_ou / away_goals_ou, home_fh_goals_ou / away_fh_goals_ou (1st half), home_sh_goals_ou / away_sh_goals_ou (2nd half), home_yellows_ou / away_yellows_ou (team yellow cards), home_corners_ou / away_corners_ou (team corners).',
     '- If the user writes "straight win", "match result", "1x2" or "double chance" WITHOUT naming a team, leave side out (do not guess).',
   ].join('\n');
 }

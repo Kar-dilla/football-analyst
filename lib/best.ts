@@ -2,11 +2,14 @@ import { goalsModel } from '@/lib/models/goals';
 import { halvesModel } from '@/lib/models/halves';
 import { cornersCardsModel } from '@/lib/models/cornersCards';
 import { extraModel } from '@/lib/models/extra';
+import { computeTeamProps, teamPropsModel, TEAM_PROP_MARKETS } from '@/lib/models/teamProps';
+import type { TeamProps } from '@/lib/models/teamProps';
 import { computeFlags } from '@/lib/flags';
 import { callJSON } from '@/lib/llm';
 import { parseQuery } from '@/lib/parse';
 import { getCompetition } from '@/lib/registry';
 import { loadMatchData } from '@/lib/orchestrate';
+import { formatRefereeLabel } from '@/lib/referee';
 import type { BaseResult, MarketKind, MatchData, ParsedQuery, Tier } from '@/lib/types';
 
 export interface MenuItem {
@@ -14,7 +17,7 @@ export interface MenuItem {
 }
 export interface AllowedRange { overMin: number; overMax: number; underMin: number; underMax: number }
 export type AllowedLines = Record<'goals' | 'firsthalf' | 'secondhalf' | 'corners' | 'cards', AllowedRange>;
-export interface BestResult { top: MenuItem[]; mine: MenuItem | null; basis: string; tier: Tier; note: string; candidates?: MenuItem[]; sampleSize?: number; hasStrengths?: boolean; referee?: string; newsApplied?: boolean }
+export interface BestResult { top: MenuItem[]; mine: MenuItem | null; basis: string; tier: Tier; note: string; candidates?: MenuItem[]; sampleSize?: number; hasStrengths?: boolean; referee?: string; newsApplied?: boolean; injuriesCount?: number; lineupsCount?: number; teamProps?: TeamProps }
 
 type Side = NonNullable<ParsedQuery['side']>;
 type LineGroup = keyof AllowedLines;
@@ -50,7 +53,7 @@ function price(data: MatchData, q: ParsedQuery): BaseResult | null {
       case 'sh_double_chance':
         return extraModel(d);
       default:
-        return null;
+        return TEAM_PROP_MARKETS.has(q.market) ? teamPropsModel(d) : null;
     }
   } catch {
     return null;
@@ -211,6 +214,9 @@ export async function bestPicks(match: string, competitionId: string, mine?: str
       : 'No pick reaches 55% for this match within your allowed lines.') + mineNote;
   const sampleSize = Math.min(data.home?.games ?? 0, data.away?.games ?? 0);
   const hasStrengths = !!data.strengths;
-  const referee = data.referee ? `${data.referee.name} (${data.referee.cardsPerGame.toFixed(1)} cards/g)` : undefined;
-  return { top, mine: mineItem, basis, tier: competition.tier, note, sampleSize, hasStrengths, ...(referee ? { referee } : {}), newsApplied: applied, ...(opts?.all ? { candidates: items } : {}) };
+  const referee = data.referee ? formatRefereeLabel(data.referee) : undefined;
+  const teamProps = computeTeamProps(data) ?? undefined;
+  const injuriesCount = gap?.injuries?.length ?? 0;
+  const lineupsCount = gap?.expectedLineup?.length ?? 0;
+  return { top, mine: mineItem, basis, tier: competition.tier, note, sampleSize, hasStrengths, ...(referee ? { referee } : {}), ...(teamProps ? { teamProps } : {}), newsApplied: applied, injuriesCount, lineupsCount, ...(opts?.all ? { candidates: items } : {}) };
 }

@@ -8,7 +8,7 @@ const FALLBACK_SEASONS = [2025, 2024, 2023];
 
 interface Item {
   team?: { id?: number; name?: string };
-  player?: { name?: string };
+  player?: { name?: string; reason?: string; type?: string };
   fixture?: { id?: number; date?: string; status?: { elapsed?: number | null; short?: string } };
   league?: { id?: number };
   teams?: { home?: { name?: string }; away?: { name?: string } };
@@ -145,24 +145,88 @@ function takeLineupQuota(): boolean {
   return true;
 }
 
+function normTeam(s: string | undefined): string {
+  return (s ?? '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .split(' ')
+    .filter((w) => w && !['fc', 'afc', 'cf', 'sc'].includes(w))
+    .join(' ');
+}
+
+function teamMatches(a: string | undefined, b: string | undefined): boolean {
+  const x = normTeam(a);
+  const y = normTeam(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  const [s, l] = x.length <= y.length ? [x, y] : [y, x];
+  return s.length >= 3 && l.includes(s);
+}
+
+export function pickMatchingFixture(nextFixtures: Item[], home: string, away: string): number | null {
+  for (const fx of nextFixtures) {
+    const fid = fx.fixture?.id;
+    if (typeof fid !== 'number') continue;
+    const h = fx.teams?.home?.name;
+    const a = fx.teams?.away?.name;
+    const direct = teamMatches(h, home) && teamMatches(a, away);
+    const swapped = teamMatches(h, away) && teamMatches(a, home);
+    if (direct || swapped) return fid;
+  }
+  return null;
+}
+
+export function formatInjuries(inj: Item[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const r of inj) {
+    const player = r.player?.name?.trim();
+    if (!player) continue;
+    const team = r.team?.name?.trim() || '?';
+    const rawReason = [r.player?.type, r.player?.reason]
+      .map((x) => (x ?? '').trim())
+      .filter(Boolean)
+      .join(': ');
+    const line = rawReason ? `${player} (${team}) - ${rawReason}` : `${player} (${team})`;
+    const k = line.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(line.slice(0, 140));
+  }
+  return out;
+}
+
+export function formatLineups(lineups: Item[]): string[] {
+  const out: string[] = [];
+  for (const t of lineups) {
+    const players = (t.startXI ?? [])
+      .map((p) => p.player?.name?.trim())
+      .filter((n): n is string => !!n);
+    if (players.length === 0) continue;
+    const team = t.team?.name?.trim() || 'Team';
+    out.push(`${team} XI: ${players.join(', ')}`);
+  }
+  return out;
+}
+
 export async function getLineupsAndInjuries(fixture: { home: string; away: string }): Promise<{ injuries: string[]; expectedLineup: string[] } | null> {
   if (!process.env.API_FOOTBALL_KEY) return null;
-  const key = `af:lineups:${fixture.home.trim().toLowerCase()}:${fixture.away.trim().toLowerCase()}`;
+  const key = `af:lineups2:${fixture.home.trim().toLowerCase()}:${fixture.away.trim().toLowerCase()}`;
   try {
     return await getOrSet<Gap | null>(key, 2 * H, async () => {
       if (!takeLineupQuota()) return null;
       const id = await teamId(fixture.home);
       if (id === null) return null;
-      const next = await call(`/fixtures?team=${id}&next=1`, `af:next:${id}`, 2 * H);
-      const fid = next[0]?.fixture?.id;
-      if (typeof fid !== 'number') return null;
+      const next = await call(`/fixtures?team=${id}&next=5`, `af:next5:${id}`, 2 * H);
+      const fid = pickMatchingFixture(next, fixture.home, fixture.away);
+      if (fid === null) return null;
       const [inj, lineups] = await Promise.all([
         call(`/injuries?fixture=${fid}`, `af:inj:${fid}`, 2 * H),
         call(`/fixtures/lineups?fixture=${fid}`, `af:lineup:${fid}`, 2 * H),
       ]);
-      const injuries = inj.filter((r) => !!r.player?.name).map((r) => `${r.player?.name} (${r.team?.name ?? '?'})`);
-      const expectedLineup = lineups.flatMap((t) => (t.startXI ?? []).map((p) => p.player?.name)).filter((n): n is string => !!n);
-      return { injuries, expectedLineup };
+      return { injuries: formatInjuries(inj), expectedLineup: formatLineups(lineups) };
     });
   } catch {
     return null;

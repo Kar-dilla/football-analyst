@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { useApp } from '@/components/AppProvider';
 import { apiFetch } from '@/lib/apiFetch';
-import { monitoredLiveHref, monitoredLogIdOf, monitoredToResultLeg, pickFromMonitored } from '@/lib/monitor';
+import { monitoredLiveHref, monitoredLogIdOf, monitoredToResultLeg, pickFromMonitored, pickFromMonitoredTicket, ticketLogIdOf } from '@/lib/monitor';
 import type { MonitoredGame } from '@/lib/monitor';
 import { resultKey } from '@/lib/settleLeg';
 import type { LegOutcome } from '@/lib/settleLeg';
@@ -234,6 +234,15 @@ export default function MonitoredGames() {
     notify(`Logged as ${status.toUpperCase()} — see Log > Stats`);
   };
 
+  const logSettledTicket = (t: TicketGroup) => {
+    if (t.verdict !== 'won' && t.verdict !== 'lost' && t.verdict !== 'void') return;
+    const rec = pickFromMonitoredTicket(t.ticketId, t.title, t.items.map((x) => x.g), t.verdict, t.odds, t.prob);
+    if (!rec) { notify('Could not log this ticket.'); return; }
+    if (picks.some((p) => p.id === rec.id)) { notify('Ticket already logged to Stats.'); return; }
+    addPickRecord(rec);
+    notify(`Ticket logged as ${t.verdict.toUpperCase()} — see Log > Stats`);
+  };
+
   const renderPhaseBadge = (phase: Phase, liveLabel?: string) =>
     phase === 'finished' ? (
       <span className="badge" style={{ fontSize: 10, padding: '2px 7px' }}>Finished</span>
@@ -328,6 +337,22 @@ export default function MonitoredGames() {
                 {t.lostCount > 0 ? ` · ${t.lostCount} lost` : ''}
                 {t.wonCount > 0 && t.verdict !== 'won' ? ` · ${t.wonCount} won` : ''}
               </span>
+              {t.phase === 'finished' && (t.verdict === 'won' || t.verdict === 'lost' || t.verdict === 'void') && (
+                <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                  {picks.some((p) => p.id === ticketLogIdOf(t.ticketId)) ? (
+                    <span className="badge ok" style={{ fontSize: 10, padding: '2px 7px' }}>Logged to Stats</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn secondary sm"
+                      style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
+                      onClick={() => logSettledTicket(t)}
+                    >
+                      Log ticket
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
             <button
               type="button"

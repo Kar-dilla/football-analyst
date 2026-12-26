@@ -8,6 +8,7 @@ import type { LiveDataQuality, LiveTempo } from '@/lib/pressure';
 import type { AllowedRange } from '@/lib/best';
 import type { TeamLive } from '@/lib/livefeed';
 import type { ParsedQuery } from '@/lib/types';
+import { effectiveRefereeCardsPerGame } from '@/lib/referee';
 
 const PRESSURE_MAX = 0.22;
 const DEFAULT_MIN_FAIR = 1.10;
@@ -226,7 +227,7 @@ export async function livePicks(
   const tc = data.home && data.away ? (data.home.cornersFor + data.home.cornersAgainst + data.away.cornersFor + data.away.cornersAgainst) / 2 : 0;
   const cardSrc = [
     data.home && data.away ? data.home.cardsFor + data.away.cardsFor : 0,
-    data.referee ? data.referee.cardsPerGame : 0,
+    data.referee ? effectiveRefereeCardsPerGame(data.referee, data.leagueAvg.cards) : 0,
   ].filter((v) => inb(v, 1, 10));
   const muC = firstIn([tc, data.leagueAvg.corners], 4, 20);
   const muY = firstIn([cardSrc.length ? cardSrc.reduce((x, y) => x + y, 0) / cardSrc.length : 0, data.leagueAvg.cards], 1, 10);

@@ -18,6 +18,7 @@ import OddsCheck from '@/components/OddsCheck';
 import { fetchPrices, priceKey } from '@/lib/pricesClient';
 import type { Price } from '@/lib/pricesClient';
 import { MatchesPanelView } from '@/components/ResultCard';
+import TeamPropsCard from '@/components/TeamPropsCard';
 import { Accordion, EmptyState, Field, Notice, PageHeader, Section, Skeleton, Stepper } from '@/components/ui';
 
 type G = keyof AllowedLines;
@@ -153,7 +154,7 @@ export default function BestPick({ onAnalyze, onAdd }: {
     };
     const r = addMonitored(game);
     if (r === 'full') {
-      notify('Monitor list is full (50 games)');
+      notify('Monitor list is full (100 games)');
       return;
     }
     notify('Added to Monitor — track in Slips → Monitor');
@@ -261,9 +262,9 @@ export default function BestPick({ onAnalyze, onAdd }: {
 
         {err && <Notice tone="bad">{err}</Notice>}
         {busy && <div className="card"><Skeleton lines={4} height={18} /></div>}
-        {res && (res.top.length === 0 ? <EmptyState title="No pick reaches 55%" body={res.note} /> : (
+        {res && (
           <>
-            <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+            <div className="row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               {(() => {
                 const n = typeof res.sampleSize === 'number' ? res.sampleSize : 0;
                 const high = n >= 12 && res.tier === 'A' && res.hasStrengths !== false;
@@ -272,6 +273,7 @@ export default function BestPick({ onAnalyze, onAdd }: {
                 const lbl = high ? `High data · ${n}g` : med ? `Med data · ${n}g` : `Low data · ${n}g`;
                 return <span className={cls}>{lbl}</span>;
               })()}
+              {res.referee && <span className="chip">Ref: {res.referee}</span>}
               <span className="muted" style={{ fontSize: 13 }}>{res.basis}</span>
             </div>
             {res.matches && (
@@ -284,10 +286,25 @@ export default function BestPick({ onAnalyze, onAdd }: {
               </div>
             )}
             {res.mine && card(res.mine, true)}
-            <Section title="Top picks">{res.top.slice(0, 3).map((it) => card(it, false))}</Section>
-            <div className="muted">{res.note}</div>
+            {res.top.length === 0 ? (
+              <EmptyState title="No pick reaches 55%" body={res.note} />
+            ) : (
+              <>
+                <Section title="Top picks">{res.top.slice(0, 3).map((it) => card(it, false))}</Section>
+                <div className="muted">{res.note}</div>
+              </>
+            )}
+            {res.teamProps && (
+              <TeamPropsCard
+                teamProps={res.teamProps}
+                match={used.match}
+                competitionId={used.comp}
+                referee={res.referee}
+                onAdd={onAdd}
+              />
+            )}
           </>
-        ))}
+        )}
       </div>
     </div>
   );

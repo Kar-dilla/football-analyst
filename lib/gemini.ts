@@ -53,35 +53,66 @@ export async function callGeminiJSON(system: string, user: string): Promise<unkn
 const OFF_TOPIC =
   /\b(women|womens|ladies|girls|f[eé]m[ei]n\w*|liga f|wsl|nwsl|frauen|youth|juvenil|castilla|u-?(?:15|16|17|18|19|20|21|23)|under-?(?:15|16|17|18|19|20|21|23)|reserve team|b team)\b|bar[cç]a atl[eè]tic/i;
 
+export interface MatchSearchContext {
+  news: string[];
+  injuries: string[];
+  expectedLineup: string[];
+  referee: string | null;
+  sources: string[];
+}
+
+const EMPTY_CTX: MatchSearchContext = { news: [], injuries: [], expectedLineup: [], referee: null, sources: [] };
+
+function cleanList(raw: unknown, maxLen: number, maxItems: number, minLen = 6): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const x of raw) {
+    if (typeof x !== 'string') continue;
+    const s = x.replace(/\s+/g, ' ').trim().slice(0, maxLen);
+    if (s.length < minLen || OFF_TOPIC.test(s)) continue;
+    const k = s.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(s);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
 export async function searchMatchContextWithGemini(
   home: string,
   away: string,
   competitionName: string,
-  opts: { needNews: boolean; needReferee: boolean },
-): Promise<{ news: string[]; referee: string | null; sources: string[] }> {
-  if (!process.env.GEMINI_API_KEY || (!opts.needNews && !opts.needReferee)) {
-    return { news: [], referee: null, sources: [] };
+  opts: { needNews: boolean; needReferee: boolean; needLineups?: boolean },
+): Promise<MatchSearchContext> {
+  const needLineups = opts.needLineups === true;
+  if (!process.env.GEMINI_API_KEY || (!opts.needNews && !opts.needReferee && !needLineups)) {
+    return EMPTY_CTX;
   }
-  const cacheKey = `gm:ctx:${competitionName}:${home}|${away}`.toLowerCase();
+  const flags = `${opts.needNews ? 'n' : ''}${needLineups ? 'l' : ''}${opts.needReferee ? 'r' : ''}`;
+  const cacheKey = `gm:ctx2:${competitionName}:${home}|${away}:${flags}`.toLowerCase();
   try {
-    return await getOrSet<{ news: string[]; referee: string | null; sources: string[] }>(
+    return await getOrSet<MatchSearchContext>(
       cacheKey,
       SEARCH_TTL_MS,
       async () => {
-        if (!takeSearchQuota()) return { news: [], referee: null, sources: [] };
+        if (!takeSearchQuota()) return EMPTY_CTX;
         const ai = getClient();
         const today = new Date().toISOString().slice(0, 10);
+        const asks: string[] = [];
+        if (opts.needReferee) asks.push('the officially appointed match referee (only if confirmed for this upcoming fixture, otherwise empty string)');
+        if (opts.needNews) asks.push('up to 3 verified pre-match news bullets (rotation, form context, key squad availability)');
+        if (needLineups) asks.push('ruled-out/suspended/doubtful players in injuries (e.g. "Player (Team) - knee injury") and confirmed or predicted starting XIs in expectedLineup (one string per team, e.g. "Team XI: Player1, Player2, ...")');
         const prompt =
           `Today is ${today}. Upcoming men's first-team football match: ${home} vs ${away} (${competitionName}). ` +
-          `Find ${opts.needReferee ? 'the officially appointed match referee (only if confirmed for this upcoming fixture, otherwise empty string)' : ''}` +
-          `${opts.needReferee && opts.needNews ? ' and ' : ''}` +
-          `${opts.needNews ? 'up to 3 verified pre-match news bullets (injuries, suspensions, rotation, squad availability)' : ''}. ` +
-          `Ignore women's, youth, and reserve teams. Do not invent facts or cite old past meetings.`;
+          `Find ${asks.join('; ')}. ` +
+          `Ignore women's, youth, and reserve teams. Do not invent players, injuries, lineups, or referees; leave unknown fields empty.`;
 
         const interaction = await ai.interactions.create({
           model: MODEL,
           system_instruction:
-            'You extract verified pre-match football facts from Google Search results. Return ONLY a JSON object with exact shape {"referee": string, "news": string[]}. Never invent a referee or injury; leave referee as "" and news as [] if unconfirmed. Keep each news item under 220 characters.',
+            'You extract verified pre-match football facts from Google Search results. Return ONLY a JSON object with exact shape {"referee": string, "news": string[], "injuries": string[], "expectedLineup": string[]}. Never invent a referee, player, injury, or lineup; leave referee as "" and arrays as [] if unconfirmed. Keep each news item under 220 characters and each injury item under 120 characters.',
           input: prompt,
           tools: [{ type: 'google_search' }],
           generation_config: { thinking_level: 'low' },
@@ -94,7 +125,7 @@ export async function searchMatchContextWithGemini(
             for (const block of step.content ?? []) {
               if (block.type === 'text') {
                 for (const ann of block.annotations ?? []) {
-                  if (ann.type === 'url_citation' && ann.url && !citations.includes(ann.url)) {
+                  if (ann.type === 'url_citation' && ann.url && isSafeHttpUrl(ann.url) && !citations.includes(ann.url)) {
                     citations.push(ann.url);
                   }
                 }
@@ -106,23 +137,25 @@ export async function searchMatchContextWithGemini(
         const parsed = parseJsonObject(interaction.output_text?.trim() ?? '') as {
           referee?: unknown;
           news?: unknown;
+          injuries?: unknown;
+          expectedLineup?: unknown;
         };
         const rawRef = typeof parsed.referee === 'string' ? parsed.referee.trim() : '';
         const referee = rawRef && rawRef.length <= 60 && !/unknown|unconfirmed|tbd|none|n\/a/i.test(rawRef) ? rawRef : null;
-        const newsList = Array.isArray(parsed.news)
-          ? parsed.news
-              .filter((x): x is string => typeof x === 'string' && x.trim().length >= 12)
-              .map((s) => s.replace(/\s+/g, ' ').trim().slice(0, 260))
-              .filter((s) => !OFF_TOPIC.test(s))
-              .slice(0, 3)
-          : [];
-        const srcTag = citations[0] ? ` (${citations[0]})` : '';
-        const news = newsList.map((item, i) => (i === 0 && srcTag ? `${item}${srcTag}`.slice(0, 300) : item));
-        return { news, referee, sources: citations.slice(0, 3) };
+        const newsList = cleanList(parsed.news, 260, 3, 12);
+        const injuries = cleanList(parsed.injuries, 140, 12, 6);
+        const expectedLineup = cleanList(parsed.expectedLineup, 320, 4, 12);
+        let srcHost = '';
+        if (citations[0]) {
+          try { srcHost = new URL(citations[0]).hostname.replace(/^www\./i, ''); } catch { srcHost = ''; }
+        }
+        const srcTag = srcHost ? ` (${srcHost})` : '';
+        const news = newsList.map((item, i) => (i === 0 && srcTag ? `${item}${srcTag}`.slice(0, 320) : item));
+        return { news, injuries, expectedLineup, referee, sources: citations.slice(0, 3) };
       },
     );
   } catch {
-    return { news: [], referee: null, sources: [] };
+    return EMPTY_CTX;
   }
 }
 

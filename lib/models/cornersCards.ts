@@ -41,18 +41,32 @@ function cornersMean(data: MatchData): number | null {
   return 0.7 * (lh + la) + 0.3 * leagueAvg.corners;
 }
 
+function shrink(val: number, games: number, prior: number, k: number): number {
+  const g = Math.max(0, Number.isFinite(games) ? games : 0);
+  return (g * val + k * prior) / (g + k);
+}
+
 function cardsMean(data: MatchData): number | null {
   const { home, away, leagueAvg, referee } = data;
   if (!home || !away || !leagueAvg.cards) return null;
   if (!home.cardsFor && !away.cardsFor) return null;
-  const t = home.cardsFor + away.cardsFor;
+  const lgPerTeam = leagueAvg.cards / 2;
+  const baseCards = shrink(home.cardsFor, home.games, lgPerTeam, 16) + shrink(away.cardsFor, away.games, lgPerTeam, 16);
+  let t = baseCards;
+  if (typeof leagueAvg.fouls === 'number' && leagueAvg.fouls > 0 && home.foulsFor > 0 && away.foulsFor > 0) {
+    const lgFoulsPerTeam = leagueAvg.fouls / 2;
+    const hFouls = shrink(home.foulsFor, home.games, lgFoulsPerTeam, 16);
+    const aFouls = shrink(away.foulsFor, away.games, lgFoulsPerTeam, 16);
+    const foulsSignal = leagueAvg.cards * ((hFouls + aFouls) / leagueAvg.fouls);
+    t = 0.7 * baseCards + 0.3 * foulsSignal;
+  }
   let refFactor = 1;
   if (referee) {
     const raw = clamp(referee.cardsPerGame / leagueAvg.cards, 0.75, 1.25);
-    const f = 1 + ((raw - 1) * referee.games) / (referee.games + 10);
+    const f = 1 + ((raw - 1) * referee.games) / (referee.games + 15);
     if (Number.isFinite(f)) refFactor = f;
   }
-  return (0.7 * t + 0.3 * leagueAvg.cards) * refFactor;
+  return t * refFactor;
 }
 
 export function cornersCardsModel(data: MatchData): BaseResult | null {

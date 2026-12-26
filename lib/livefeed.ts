@@ -18,6 +18,10 @@ export interface ScoreboardResult {
   htAway: number | null;
   totalCorners: number | null;
   totalCards: number | null;
+  homeCorners?: number | null;
+  awayCorners?: number | null;
+  homeYellows?: number | null;
+  awayYellows?: number | null;
 }
 export interface Fixture { home: string; away: string; kickoff: string }
 export interface TeamLive { shots: number | null; shotsOnTarget: number | null; corners: number | null; possession: number | null; fouls: number | null; yellows: number | null }   // possession is a percent 0-100
@@ -141,8 +145,10 @@ function parseResults(data: unknown): ScoreboardResult[] {
       const home = str(h?.team?.displayName);
       const away = str(a?.team?.displayName);
       if (!comp || !h || !a || !home || !away) continue;
-      const hc = teamLive(h, comp.details).corners;
-      const ac = teamLive(a, comp.details).corners;
+      const hStats = teamLive(h, comp.details);
+      const aStats = teamLive(a, comp.details);
+      const hc = hStats.corners;
+      const ac = aStats.corners;
       out.push({
         home,
         away,
@@ -156,6 +162,10 @@ function parseResults(data: unknown): ScoreboardResult[] {
         htAway: halfScoreOf(a),
         totalCorners: hc !== null && ac !== null ? hc + ac : null,
         totalCards: totalCardsOf(comp),
+        homeCorners: hc,
+        awayCorners: ac,
+        homeYellows: hStats.yellows,
+        awayYellows: aStats.yellows,
       });
     } catch {
       // skip a malformed event

@@ -5,6 +5,7 @@ import { fitStrengths } from '@/lib/models/strengths';
 import type { FitResult, MatchRow } from '@/lib/models/strengths';
 import { fitCalibrationTemp } from '@/lib/models/calibration';
 import type { CalibrationRow } from '@/lib/models/calibration';
+import { computeRefereeStats } from '@/lib/referee';
 
 type Row = Record<string, string>;
 type Avg = MatchData['leagueAvg'];
@@ -98,7 +99,7 @@ function statsFor(rows: Row[], team: string): TeamStats | null {
   if (!name) return null;
   const hasHT = 'HTHG' in rows[0] && 'HTAG' in rows[0];
   const now = Date.now();
-  const t = { games: 0, wSum: 0, gf: 0, ga: 0, fhGf: 0, fhGa: 0, cf: 0, ca: 0, cards: 0, shots: 0, fouls: 0, zz: 0 };
+  const t = { games: 0, wSum: 0, gf: 0, ga: 0, fhGf: 0, fhGa: 0, cf: 0, ca: 0, cards: 0, yf: 0, ya: 0, yGames: 0, yWSum: 0, shots: 0, fouls: 0, zz: 0 };
   for (const r of rows) {
     const home = r.HomeTeam === name;
     if (!home && r.AwayTeam !== name) continue;
@@ -114,6 +115,14 @@ function statsFor(rows: Row[], team: string): TeamStats | null {
     t.cf += w * num(r, `${a}C`);
     t.ca += w * num(r, `${b}C`);
     t.cards += w * (num(r, `${a}Y`) + num(r, `${a}R`));
+    const yOwn = numOrUndef(r[`${a}Y`]);
+    const yOpp = numOrUndef(r[`${b}Y`]);
+    if (yOwn !== undefined && yOpp !== undefined) {
+      t.yf += w * yOwn;
+      t.ya += w * yOpp;
+      t.yGames++;
+      t.yWSum += w;
+    }
     t.shots += w * num(r, `${a}S`);
     t.fouls += w * num(r, `${a}F`);
     if (hasHT && num(r, 'HTHG') === 0 && num(r, 'HTAG') === 0) t.zz += w;
@@ -125,6 +134,7 @@ function statsFor(rows: Row[], team: string): TeamStats | null {
     name, games: g, gf: t.gf / ws, ga: t.ga / ws, fhGf: t.fhGf / ws, fhGa: t.fhGa / ws,
     cornersFor: t.cf / ws, cornersAgainst: t.ca / ws, cardsFor: t.cards / ws, shotsFor: t.shots / ws,
     foulsFor: t.fouls / ws, htZeroZeroRate: t.zz / ws, goalMinutes: [],
+    ...(t.yGames > 0 && t.yWSum > 0 ? { yellowsFor: t.yf / t.yWSum, yellowsAgainst: t.ya / t.yWSum } : {}),
   };
 }
 
@@ -138,6 +148,12 @@ export async function loadTeamStats(competition: Competition, team: string): Pro
   const w = a.games + kp;
   const out: TeamStats = { ...a, games: Math.round(w), goalMinutes: [] };
   for (const f of FIELDS) out[f] = (a.games * a[f] + kp * b[f]) / w;
+  if (typeof a.yellowsFor === 'number' && typeof b.yellowsFor === 'number') {
+    out.yellowsFor = (a.games * a.yellowsFor + kp * b.yellowsFor) / w;
+  }
+  if (typeof a.yellowsAgainst === 'number' && typeof b.yellowsAgainst === 'number') {
+    out.yellowsAgainst = (a.games * a.yellowsAgainst + kp * b.yellowsAgainst) / w;
+  }
   return out;
 }
 
@@ -148,10 +164,18 @@ export async function loadTeamStatsAnywhere(team: string): Promise<{ stats: Team
   return hit && hit.stats ? { stats: hit.stats, competition: hit.c } : null;
 }
 
-const leagueMeans = (rows: Row[]): Avg => ({
-  goals: mean(rows, ['FTHG', 'FTAG']), fhGoals: mean(rows, ['HTHG', 'HTAG']),
-  corners: mean(rows, ['HC', 'AC']), cards: mean(rows, ['HY', 'AY', 'HR', 'AR']),
-});
+const leagueMeans = (rows: Row[]): Avg => {
+  const yRows = rows.filter((r) => numOrUndef(r.HY) !== undefined && numOrUndef(r.AY) !== undefined);
+  const fRows = rows.filter((r) => numOrUndef(r.HF) !== undefined && numOrUndef(r.AF) !== undefined);
+  return {
+    goals: mean(rows, ['FTHG', 'FTAG']),
+    fhGoals: mean(rows, ['HTHG', 'HTAG']),
+    corners: mean(rows, ['HC', 'AC']),
+    cards: mean(rows, ['HY', 'AY', 'HR', 'AR']),
+    ...(yRows.length > 0 ? { yellows: mean(yRows, ['HY', 'AY']) } : {}),
+    ...(fRows.length > 0 ? { fouls: mean(fRows, ['HF', 'AF']) } : {}),
+  };
+};
 
 export async function loadLeagueAvg(competition: Competition): Promise<MatchData['leagueAvg'] | null> {
   const { cur, prior } = await load(competition);
@@ -161,22 +185,21 @@ export async function loadLeagueAvg(competition: Competition): Promise<MatchData
   const mp = Math.max(0, Math.min(prior.length, 120 - 0.4 * cur.length));
   const mix = (x: number, y: number): number =>
     x === 0 ? y : y === 0 ? x : (cur.length * x + mp * y) / (cur.length + mp);
-  return { goals: mix(a.goals, b.goals), fhGoals: mix(a.fhGoals, b.fhGoals), corners: mix(a.corners, b.corners), cards: mix(a.cards, b.cards) };
+  const yellows = a.yellows !== undefined && b.yellows !== undefined ? mix(a.yellows, b.yellows) : (a.yellows ?? b.yellows);
+  const fouls = a.fouls !== undefined && b.fouls !== undefined ? mix(a.fouls, b.fouls) : (a.fouls ?? b.fouls);
+  return {
+    goals: mix(a.goals, b.goals),
+    fhGoals: mix(a.fhGoals, b.fhGoals),
+    corners: mix(a.corners, b.corners),
+    cards: mix(a.cards, b.cards),
+    ...(yellows !== undefined ? { yellows } : {}),
+    ...(fouls !== undefined ? { fouls } : {}),
+  };
 }
 
 export async function loadReferee(competition: Competition, name: string): Promise<RefereeStats | null> {
   const { cur, prior } = await load(competition);
-  const q = name.trim().toLowerCase();
-  if (!q) return null;
-  const mine = cur.concat(prior).filter((r) => {
-    const x = (r.Referee || '').trim().toLowerCase();
-    return !!x && (x.includes(q) || q.includes(x));
-  });
-  if (!mine.length) return null;
-  return {
-    name: mine[0].Referee, games: mine.length,
-    cardsPerGame: mean(mine, ['HY', 'AY', 'HR', 'AR']), foulsPerGame: mean(mine, ['HF', 'AF']),
-  };
+  return computeRefereeStats(cur, prior, name);
 }
 
 // ---- appointed referee for an upcoming match, read from football-data.co.uk/fixtures.csv ----

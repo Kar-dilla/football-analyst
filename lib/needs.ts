@@ -12,11 +12,11 @@ export function buildNeeds(data: MatchData): string[] {
   if (!gap?.expectedLineup?.length) {
     out.push('Expected starting lineups (keeper and main striker especially)');
   }
-  if ((m === 'corners_ou' || m === 'cards_ou') && !data.referee && !gap?.referee?.trim()) {
+  if ((m === 'corners_ou' || m === 'cards_ou' || m === 'home_yellows_ou' || m === 'away_yellows_ou') && !data.referee && !gap?.referee?.trim()) {
     out.push('Referee name');
   }
-  if (m === 'corners_ou') out.push('Is either team rotating or playing for a result?');
-  if (m === 'cards_ou') out.push('Derby or high-stakes game?');
+  if (m === 'corners_ou' || m === 'home_corners_ou' || m === 'away_corners_ou') out.push('Is either team rotating or playing for a result?');
+  if (m === 'cards_ou' || m === 'home_yellows_ou' || m === 'away_yellows_ou') out.push('Derby or high-stakes game?');
   if (GOALISH.includes(m)) {
     out.push('Key attackers or defenders missing?');
     if (!gap?.weather) out.push('Weather (heavy rain or wind)');

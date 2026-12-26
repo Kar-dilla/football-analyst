@@ -1,6 +1,14 @@
 export type Tier = 'A' | 'B' | 'C';
 export type Conf = 'low' | 'medium' | 'high';
-export type MarketKind = 'goals_ou'|'btts'|'1x2'|'double_chance'|'fh_goals_ou'|'sh_goals_ou'|'corners_ou'|'cards_ou'|'window_goals'|'fh_subs'|'handicap'|'fh_double_chance'|'sh_double_chance';
+export type MarketKind =
+  | 'goals_ou' | 'btts' | '1x2' | 'double_chance' | 'fh_goals_ou'
+  | 'sh_goals_ou' | 'corners_ou' | 'cards_ou' | 'window_goals' | 'fh_subs'
+  | 'handicap' | 'fh_double_chance' | 'sh_double_chance'
+  | 'home_goals_ou' | 'away_goals_ou'
+  | 'home_fh_goals_ou' | 'away_fh_goals_ou'
+  | 'home_sh_goals_ou' | 'away_sh_goals_ou'
+  | 'home_yellows_ou' | 'away_yellows_ou'
+  | 'home_corners_ou' | 'away_corners_ou';
 
 export interface Competition {
   id: string; name: string; tier: Tier;
@@ -26,11 +34,20 @@ export interface TeamStats {
   gf: number; ga: number; fhGf: number; fhGa: number;
   cornersFor: number; cornersAgainst: number;
   cardsFor: number; shotsFor: number; foulsFor: number;
+  yellowsFor?: number; yellowsAgainst?: number;
   htZeroZeroRate: number;
   goalMinutes: number[];      // minutes of goals in recent games
   fhSubRate?: number;         // share of recent games with a 1st-half sub
 }
-export interface RefereeStats { name: string; games: number; cardsPerGame: number; foulsPerGame?: number }
+export interface RefereeStats {
+  name: string;
+  games: number;
+  cardsPerGame: number;
+  foulsPerGame?: number;
+  yellowsPerGame?: number;
+  redsPerGame?: number;
+  season?: 'current' | 'prior';
+}
 
 export interface GapFacts {
   injuries: string[]; expectedLineup: string[];
@@ -40,7 +57,7 @@ export interface GapFacts {
 export interface MatchData {
   query: ParsedQuery; competition: Competition;
   home: TeamStats | null; away: TeamStats | null;
-  leagueAvg: { goals: number; fhGoals: number; corners: number; cards: number };
+  leagueAvg: { goals: number; fhGoals: number; corners: number; cards: number; yellows?: number; fouls?: number };
   referee: RefereeStats | null;
   fixtureDates: { home: string[]; away: string[] };   // ISO dates, last+next fixtures
   table?: { homePos: number; awayPos: number; size: number };

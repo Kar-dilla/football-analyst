@@ -14,12 +14,15 @@ import type { Price } from '@/lib/pricesClient';
 import { resultKey } from '@/lib/settleLeg';
 import type { LegOutcome } from '@/lib/settleLeg';
 import { monitoredFromDailyLeg, monitoredFromTicket, monitorIdOf, ticketIdOf, ticketLegMonitorId } from '@/lib/monitor';
+import { loadSettings } from '@/lib/settings';
+import { formatAmt, suggestStake } from '@/lib/stake';
+import type { BankrollPrefs } from '@/lib/stake';
 import { DAILY_KEY, loadStored, saveStored } from '@/lib/slipStore';
 import { EmptyState, Notice, Stat } from '@/components/ui';
 
 // drawSlips = draw-only slips (empty unless draw slips were on); draws = draw legs found. scanned = the filters the scan itself used (a rebuild changes filters, never scanned).
 interface Scan { slips: DailySlip[]; legs: number; games: number; builtAt: number; filters: DailyFilters; drawSlips: DailySlip[]; draws: number; scanned: DailyFilters }
-interface NewsPatch { key: string; probability?: number; fairOdds?: number; label?: string; group?: string; market?: string; side?: string; line?: number; shift?: number; newsNote?: string; referee?: string; newsChecked: boolean; dropped?: boolean }
+interface NewsPatch { key: string; probability?: number; fairOdds?: number; label?: string; group?: string; market?: string; side?: string; line?: number; shift?: number; newsNote?: string; referee?: string; newsChecked: boolean; injuriesCount?: number; lineupsCount?: number; dropped?: boolean }
 interface Days { today: boolean; tomorrow: boolean; range: 0 | 3 | 7 }
 // Form values as typed (percent for probabilities). from/to = datetime-local values (local time). shared = max legs shared between slips.
 interface Form { minP: string; maxP: string; maxLegs: string; minOdds: string; target: string; onlyTarget: boolean; strictTarget: boolean; estMargin: string; rankMode: RankMode; skipLowSample: boolean; mix: boolean; markets: string[]; ouSide: OuSide; allLeagues: boolean; leagues: string[]; days: Days; full: boolean; from: string; to: string; draws: boolean; drawMin: string; drawMax: string; shared: string }
@@ -153,6 +156,11 @@ export default function DailySlips() {
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editVal, setEditVal] = useState('');
   const [results, setResults] = useState<Record<string, LegOutcome>>({});
+  const [bankPrefs, setBankPrefs] = useState<BankrollPrefs>({});
+  useEffect(() => {
+    const s = loadSettings();
+    setBankPrefs({ bankroll: s.bankroll, unitSize: s.unitSize });
+  }, []);
   const [checkingResults, setCheckingResults] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const cancelled = useRef(false);
@@ -599,6 +607,8 @@ export default function DailySlips() {
                 ...(up.newsNote !== undefined ? { newsNote: up.newsNote } : {}),
                 ...(up.referee !== undefined ? { referee: up.referee } : {}),
                 newsChecked: up.newsChecked,
+                ...(up.injuriesCount !== undefined ? { injuriesCount: up.injuriesCount } : {}),
+                ...(up.lineupsCount !== undefined ? { lineupsCount: up.lineupsCount } : {}),
               });
             } else {
               nextLegs.push(l);
@@ -980,6 +990,17 @@ export default function DailySlips() {
                           </span>
                         )}
                       </div>
+                      {(() => {
+                        const st = info.real ? suggestStake(l.probability, info.odd, bankPrefs) : null;
+                        if (st) {
+                          return <div className="label" style={{ color: st.positiveEdge ? 'var(--ok)' : 'var(--muted)' }}>{st.text}</div>;
+                        }
+                        if (bankPrefs.unitSize || bankPrefs.bankroll) {
+                          const flat = bankPrefs.unitSize ?? (bankPrefs.bankroll ? bankPrefs.bankroll * 0.01 : 0);
+                          return flat > 0 ? <div className="label" style={{ color: 'var(--muted)' }}>Flat unit: {formatAmt(flat)} (add book odd for 1/4 Kelly)</div> : null;
+                        }
+                        return null;
+                      })()}
                       {(l.newsNote || l.shift || l.referee) && (
                         <div className="label" style={{ color: 'var(--muted)' }}>
                           {typeof l.shift === 'number' && Math.abs(l.shift) >= 0.005 ? `News ${l.shift > 0 ? '+' : '−'}${Math.round(Math.abs(l.shift) * 100)}%: ${l.newsNote ?? 'squad/form note'}` : l.newsNote ? `News: ${l.newsNote}` : ''}
@@ -1046,6 +1067,20 @@ export default function DailySlips() {
                 <Stat label="Win chance" value={`${winText(s)}%`} tone={s.probability < 0.5 ? 'warn' : 'ok'} />
               </div>
               <div className="muted">About 1 in {oneIn(s)}</div>
+              {(() => {
+                const margin = scan.filters.estMargin ?? DEFAULT_EST_MARGIN;
+                const liveProd = s.legs.reduce((a, l) => a * bookOddOf(l, margin).odd, 1);
+                const allReal = s.legs.every((l) => bookOddOf(l, margin).real);
+                if (allReal) {
+                  const st = suggestStake(s.probability, liveProd, bankPrefs);
+                  return <div className="label" style={{ color: st.positiveEdge ? 'var(--ok)' : 'var(--muted)', fontWeight: 600 }}>{st.text}</div>;
+                }
+                const flat = bankPrefs.unitSize ?? (bankPrefs.bankroll ? bankPrefs.bankroll * 0.01 : 0);
+                if (flat > 0) {
+                  return <div className="label" style={{ color: 'var(--muted)' }}>Flat unit: {formatAmt(flat)} · Tap Est odds for 1/4 Kelly sizing</div>;
+                }
+                return null;
+              })()}
               <div className="muted">{s.note}</div>
               {s.legs.length >= 9 && (
                 <div className="label" style={{ color: 'var(--warn)' }}>

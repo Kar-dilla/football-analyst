@@ -7,12 +7,14 @@ import { getFixtures, getTable } from '@/lib/sources/fd';
 import { getLineupsAndInjuries, getRecentEvents } from '@/lib/sources/apifootball';
 import { tavilySearch } from '@/lib/sources/tavily';
 import { searchMatchContextWithGemini } from '@/lib/gemini';
+import type { MatchSearchContext } from '@/lib/gemini';
 import { goalsModel } from '@/lib/models/goals';
 import { halvesModel } from '@/lib/models/halves';
 import { cornersCardsModel } from '@/lib/models/cornersCards';
 import { timingModel } from '@/lib/models/timing';
 import { subsModel } from '@/lib/models/subs';
 import { extraModel } from '@/lib/models/extra';
+import { teamPropsModel, TEAM_PROP_MARKETS } from '@/lib/models/teamProps';
 import { safestLine as pickSafestLine } from '@/lib/ladder';
 import { computeFlags } from '@/lib/flags';
 import { buildNeeds } from '@/lib/needs';
@@ -62,7 +64,7 @@ async function fetchMatch(query: ParsedQuery, competition: Competition, skipNews
     wantFx ? getFixtures(competition, a) : Promise.resolve(null),
     wantTable ? getTable(competition) : Promise.resolve(null),
     // skipNews: no Tavily/lineups call at all during fast bulk scan; Stage 2 & Analyze fetch full news + lineups
-    skipNews ? Promise.resolve([] as Awaited<ReturnType<typeof tavilySearch>>) : tavilySearch(`${h} vs ${a} team news injuries`),
+    skipNews ? Promise.resolve([] as Awaited<ReturnType<typeof tavilySearch>>) : tavilySearch(`${h} vs ${a} team news injuries predicted lineup`),
     skipNews ? Promise.resolve(null) : getLineupsAndInjuries({ home: h, away: a }),
     ev ? getRecentEvents(h) : Promise.resolve(null),
     ev ? getRecentEvents(a) : Promise.resolve(null),
@@ -89,11 +91,13 @@ async function fetchMatch(query: ParsedQuery, competition: Competition, skipNews
   const upcoming = (xs: string[]) => xs.map(dayOf).filter((d) => d >= today);
   const noSharedUpcoming = !!(fxH && fxA && fxH.length > 0 && fxA.length > 0 && !upcoming(fxA).some((d) => upcoming(fxH).includes(d)));
 
-  let geminiCtx: { news: string[]; referee: string | null; sources: string[] } | null = null;
-  if (!skipNews && !noSharedUpcoming && process.env.GEMINI_API_KEY && (news.length === 0 || (wantRef && !refName))) {
+  const needLineups = !lu || (lu.injuries.length === 0 && lu.expectedLineup.length === 0);
+  let geminiCtx: MatchSearchContext | null = null;
+  if (!skipNews && !noSharedUpcoming && process.env.GEMINI_API_KEY && (news.length === 0 || (wantRef && !refName) || needLineups)) {
     geminiCtx = await searchMatchContextWithGemini(home.name, away.name, competition.name, {
       needNews: news.length === 0,
       needReferee: wantRef && !refName,
+      needLineups,
     });
   }
 
@@ -104,11 +108,30 @@ async function fetchMatch(query: ParsedQuery, competition: Competition, skipNews
   }
 
   let newsOut = news.length > 0 ? news : (geminiCtx?.news ?? []);
+  const dedupe = (primary: string[], secondary: string[]): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const s of [...primary, ...secondary]) {
+      const k = s.trim().toLowerCase();
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(s);
+    }
+    return out;
+  };
+  const mergedInjuries = noSharedUpcoming
+    ? []
+    : dedupe(lu?.injuries ?? [], geminiCtx?.injuries ?? []);
+  // Keep API-Football confirmed XIs untouched; only use Gemini predicted/confirmed XIs when API-Football returned none.
+  const mergedLineups = noSharedUpcoming
+    ? []
+    : (lu?.expectedLineup?.length ? lu.expectedLineup : (geminiCtx?.expectedLineup ?? []));
   if (noSharedUpcoming) {
     missing.push('No scheduled match between these teams in the next 14 days; any news found may be outdated');
     newsOut = [];
   }
   const lateNews = fallbackRefName && !resolvedRef ? [`Appointed referee: ${fallbackRefName}`] : [];
+  const hasGap = !!lu || mergedInjuries.length > 0 || mergedLineups.length > 0 || lateNews.length > 0;
   const pos = (t: string) => table?.rows.find((r) => sameTeam(r.team, t))?.pos;
   const [hp, ap] = [pos(h), pos(a)];
   const data: MatchData = {
@@ -117,7 +140,7 @@ async function fetchMatch(query: ParsedQuery, competition: Competition, skipNews
     table: table && hp !== undefined && ap !== undefined ? { homePos: hp, awayPos: ap, size: table.size } : undefined,
     news: newsOut,
     // weather: '' only satisfies the GapFacts type; an auto-fetched gap has no weather
-    gap: lu || lateNews.length > 0 ? { injuries: lu?.injuries ?? [], expectedLineup: lu?.expectedLineup ?? [], weather: '', lateNews } : undefined,
+    gap: hasGap ? { injuries: mergedInjuries, expectedLineup: mergedLineups, weather: '', lateNews } : undefined,
     missing,
   };
   if (str) data.strengths = str;
@@ -149,7 +172,7 @@ function runModel(data: MatchData): BaseResult | null {
     case 'window_goals': return timingModel(data);
     case 'fh_subs': return subsModel(data);
     case 'handicap': case 'fh_double_chance': case 'sh_double_chance': return extraModel(data);
-    default: return null;
+    default: return TEAM_PROP_MARKETS.has(data.query.market) ? teamPropsModel(data) : null;
   }
 }
 
@@ -161,10 +184,10 @@ export async function analyze(raw: string, threshold: number, gap?: GapFacts, co
   if (!competition) throw new Error('LEAGUE_NOT_FOUND');
   const market = query.market;
   const national = competition.type === 'national';
-  if (national && !['goals_ou', 'btts', '1x2', 'double_chance', 'handicap'].includes(market)) throw new Error('NO_DATA: national-team matches support goals, BTTS, 1X2 and double chance only');
+  if (national && !['goals_ou', 'btts', '1x2', 'double_chance', 'handicap', 'home_goals_ou', 'away_goals_ou'].includes(market)) throw new Error('NO_DATA: national-team matches support goals, team goals, BTTS, 1X2 and double chance only');
   const validSides = ({ btts: ['yes', 'no'], '1x2': ['1', 'X', '2'], double_chance: ['1X', 'X2', '12'], handicap: ['1', '2'], fh_double_chance: ['1X', 'X2'], sh_double_chance: ['1X', 'X2'] } as Record<string, string[]>)[market];
   if (validSides && !validSides.includes(query.side ?? '')) throw new Error('NO_DATA: this market needs a side, e.g. "France 1X double chance", "France to win" or "both teams to score yes"');
-  if (competition.csvPath?.startsWith('new/') && ['fh_goals_ou', 'sh_goals_ou', 'corners_ou', 'cards_ou', 'fh_double_chance', 'sh_double_chance'].includes(market)) throw new Error('NO_DATA: only goals, early-goal and sub markets are available for ' + competition.name);
+  if (competition.csvPath?.startsWith('new/') && ['fh_goals_ou', 'sh_goals_ou', 'corners_ou', 'cards_ou', 'fh_double_chance', 'sh_double_chance', 'home_fh_goals_ou', 'away_fh_goals_ou', 'home_sh_goals_ou', 'away_sh_goals_ou', 'home_yellows_ou', 'away_yellows_ou', 'home_corners_ou', 'away_corners_ou'].includes(market)) throw new Error('NO_DATA: only goals, team goals, early-goal and sub markets are available for ' + competition.name);
   const data = await loadMatchData(query, competition);
   if (gap) data.gap = gap;
   if (gap?.referee) {

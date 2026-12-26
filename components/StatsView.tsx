@@ -18,6 +18,12 @@ const MARKET: Record<string, string> = {
   fh_goals_ou: '1st half goals', sh_goals_ou: '2nd half goals', corners_ou: 'Corners', cards_ou: 'Cards',
   window_goals: 'Goal window', fh_subs: '1st half sub', handicap: 'Handicap',
   fh_double_chance: '1H double chance', sh_double_chance: '2H double chance',
+  home_goals_ou: 'Home team goals', away_goals_ou: 'Away team goals',
+  home_fh_goals_ou: 'Home 1H goals', away_fh_goals_ou: 'Away 1H goals',
+  home_sh_goals_ou: 'Home 2H goals', away_sh_goals_ou: 'Away 2H goals',
+  home_yellows_ou: 'Home yellow cards', away_yellows_ou: 'Away yellow cards',
+  home_corners_ou: 'Home corners', away_corners_ou: 'Away corners',
+  ticket: 'Ticket (multi-leg)',
 };
 
 function PnlCurve({ points }: { points: PnlPoint[] }) {
