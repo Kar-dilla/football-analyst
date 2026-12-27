@@ -6,8 +6,12 @@ import { computeStats } from '@/lib/stats';
 import type { PnlGroup, PnlPoint } from '@/lib/stats';
 import { getCompetition } from '@/lib/registry';
 import { useApp } from '@/components/AppProvider';
+import { apiFetch } from '@/lib/apiFetch';
+import type { LossPostMortem } from '@/lib/gemini';
 import { activeMonitoredMatchKeys, analyzeLossGuard, DEFAULT_GUARD_PREFS, loadGuardPrefs, saveGuardPrefs } from '@/lib/lossGuard';
 import type { GuardPrefs } from '@/lib/lossGuard';
+import { CAUSE_LABELS, extractLostLegsFromPicks, loadLossLessons, mergeLesson, saveLossLessons } from '@/lib/lossLessons';
+import type { LossLesson, LostLegCandidate } from '@/lib/lossLessons';
 import { Accordion, EmptyState, Notice, Stat } from '@/components/ui';
 
 type Rate = { n: number; rate: number };
@@ -103,11 +107,100 @@ function Rates({ rows, name }: { rows: Record<string, Rate>; name?: (k: string) 
 }
 
 export default function StatsView({ picks }: { picks: Pick[] }) {
-  const { monitored } = useApp();
+  const { monitored, notify } = useApp();
   const [guardPrefs, setGuardPrefs] = useState<GuardPrefs>(DEFAULT_GUARD_PREFS);
+  const [lessons, setLessons] = useState<LossLesson[]>([]);
+  const [auditingId, setAuditingId] = useState<string>('');
+  const [auditError, setAuditError] = useState<string>('');
   useEffect(() => {
     setGuardPrefs(loadGuardPrefs());
+    setLessons(loadLossLessons());
   }, []);
+
+  const persistLessons = (next: LossLesson[]) => {
+    setLessons(next);
+    saveLossLessons(next);
+  };
+
+  const lostCandidates = useMemo(() => extractLostLegsFromPicks(picks), [picks]);
+  const auditedIds = useMemo(() => new Set(lessons.map((l) => l.id)), [lessons]);
+  const unaudited = useMemo(() => lostCandidates.filter((c) => !auditedIds.has(c.id)), [lostCandidates, auditedIds]);
+
+  const auditOne = async (c: LostLegCandidate): Promise<boolean> => {
+    setAuditingId(c.id);
+    setAuditError('');
+    try {
+      const compName = getCompetition(c.competitionId)?.name ?? c.competitionId.toUpperCase();
+      const res = await apiFetch('/api/loss-audit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          home: c.home,
+          away: c.away,
+          competitionName: compName,
+          market: c.market,
+          side: c.side,
+          line: c.line,
+          label: c.label,
+          modelProb: c.probability,
+          settledAt: c.settledAt,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as { audit?: LossPostMortem; error?: string } | null;
+      if (!res.ok || !data?.audit) {
+        setAuditError(data?.error || 'Could not investigate this loss right now.');
+        return false;
+      }
+      const a = data.audit;
+      const incoming: LossLesson = {
+        id: c.id,
+        home: c.home,
+        away: c.away,
+        match: c.match,
+        competitionId: c.competitionId,
+        market: c.market,
+        side: c.side,
+        ...(c.line !== undefined ? { line: c.line } : {}),
+        label: c.label,
+        summary: a.summary,
+        causeType: a.causeType,
+        hiddenFactors: a.hiddenFactors,
+        lesson: a.lesson,
+        appliesTo: a.appliesTo,
+        sources: a.sources,
+        checkedAt: a.checkedAt,
+        active: true,
+      };
+      setLessons((prev) => {
+        const next = mergeLesson(prev, incoming);
+        saveLossLessons(next);
+        return next;
+      });
+      notify(`Saved AI lesson for ${c.match}`);
+      return true;
+    } catch {
+      setAuditError('Network error while running AI post-mortem.');
+      return false;
+    } finally {
+      setAuditingId('');
+    }
+  };
+
+  const auditBatch = async () => {
+    const targets = unaudited.slice(0, 3);
+    for (const c of targets) {
+      const ok = await auditOne(c);
+      if (!ok) break;
+    }
+  };
+
+  const toggleLessonActive = (id: string) => {
+    persistLessons(lessons.map((l) => (l.id === id ? { ...l, active: !l.active } : l)));
+  };
+
+  const removeLesson = (id: string) => {
+    persistLessons(lessons.filter((l) => l.id !== id));
+  };
 
   const updatePrefs = (next: GuardPrefs) => {
     setGuardPrefs(next);
@@ -224,6 +317,107 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
             })}
           </div>
         )}
+
+        <div className="stack" style={{ gap: 8, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <div className="stack" style={{ gap: 2 }}>
+              <span className="eyebrow" style={{ color: 'var(--muted)' }}>AI Loss Investigator</span>
+              <span className="label">Searches match reports to find hidden causes behind losses and feeds lessons into future Analyze &amp; Daily Slips runs.</span>
+            </div>
+            {unaudited.length > 0 && (
+              <button
+                type="button"
+                className="btn secondary sm"
+                disabled={!!auditingId}
+                onClick={() => void auditBatch()}
+                style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
+              >
+                {auditingId ? 'Investigating…' : `Investigate ${Math.min(3, unaudited.length)} ${Math.min(3, unaudited.length) === 1 ? 'loss' : 'losses'}`}
+              </button>
+            )}
+          </div>
+
+          {auditError && <Notice tone="warn">{auditError}</Notice>}
+
+          {unaudited.length > 0 && (
+            <div className="stack" style={{ gap: 6 }}>
+              {unaudited.slice(0, 4).map((c) => (
+                <div key={c.id} className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
+                  <div className="stack" style={{ gap: 1, minWidth: 0 }}>
+                    <span style={{ fontWeight: 600, fontSize: 13, overflowWrap: 'anywhere' }}>{c.match}</span>
+                    <span className="label" style={{ overflowWrap: 'anywhere' }}>Lost: {c.label} ({Math.round(c.probability * 100)}%)</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    disabled={!!auditingId}
+                    onClick={() => void auditOne(c)}
+                    style={{ minHeight: 26, padding: '0 8px', fontSize: 11, flex: 'none' }}
+                  >
+                    {auditingId === c.id ? 'Checking…' : 'Why?'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {lessons.length === 0 && unaudited.length === 0 && (
+            <div className="label" style={{ color: 'var(--muted)' }}>No lost legs to investigate yet. When a pick or ticket leg loses, tap Investigate here to pull match-report causes and save reusable lessons.</div>
+          )}
+
+          {lessons.length > 0 && (
+            <div className="stack" style={{ gap: 8 }}>
+              {lessons.map((l) => (
+                <div key={l.id} className="stack" style={{ gap: 4, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-2)', opacity: l.active ? 1 : 0.65 }}>
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span className={l.causeType === 'variance' ? 'badge' : 'badge warn'} style={{ fontSize: 10, padding: '1px 7px' }}>
+                        {CAUSE_LABELS[l.causeType] ?? l.causeType}
+                      </span>
+                      <span style={{ fontWeight: 700, fontSize: 13 }}>{l.match}</span>
+                    </div>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className={l.active ? 'btn secondary sm' : 'btn ghost sm'}
+                        style={{ minHeight: 24, padding: '0 8px', fontSize: 11 }}
+                        onClick={() => toggleLessonActive(l.id)}
+                      >
+                        {l.active ? 'Using ✓' : 'Paused'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        style={{ minHeight: 24, padding: '0 8px', fontSize: 11 }}
+                        onClick={() => removeLesson(l.id)}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                  <div className="label" style={{ color: 'var(--text)' }}>{l.summary}</div>
+                  {l.hiddenFactors.length > 0 && (
+                    <div className="label">Hidden factors: {l.hiddenFactors.join(' · ')}</div>
+                  )}
+                  <div className="label" style={{ color: 'var(--accent)', fontWeight: 600 }}>Lesson: {l.lesson}</div>
+                  {l.sources.length > 0 && (
+                    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      {l.sources.filter((u) => /^https?:\/\//i.test(u)).map((u, i) => {
+                        let host = 'Source';
+                        try { host = new URL(u).hostname.replace(/^www\./i, ''); } catch { host = 'Source'; }
+                        return (
+                          <a key={`${l.id}-s-${i}`} href={u} target="_blank" rel="noopener noreferrer" className="label" style={{ textDecoration: 'underline' }}>
+                            {host}
+                          </a>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
 
       {s.settled === 0 ? (

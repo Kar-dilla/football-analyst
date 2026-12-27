@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { extractLostLegsFromPicks, mergeLesson, selectRelevantLessons } from './lossLessons.ts';
+import type { LossLesson } from './lossLessons.ts';
+import type { Pick as PickRecord } from './types.ts';
+
+function ticketPick(): PickRecord {
+  return {
+    id: 'tk_1',
+    result: 'lost',
+    settledAt: '2026-12-26T20:00:00Z',
+    analysis: {
+      query: { home: 'Ticket A', away: '2 legs', market: '1x2', raw: 'Ticket A' },
+      tier: 'A',
+      base: { market: '1x2', probability: 0.56, method: 'monitor-ticket', sampleSize: 2 },
+      probability: 0.56,
+      probLow: 0.56,
+      probHigh: 0.56,
+      confidence: 'medium',
+      drivers: [],
+      tailRisks: [],
+      evidence: [
+        'LEG|lost|epl|cards_ou|over|2.5|0.7410|Ipswich|Brentford|Over 2.5 cards',
+        'LEG|won|epl|goals_ou|over|1.5|0.8100|Arsenal|Chelsea|Over 1.5 goals',
+      ],
+      gaps: [],
+      createdAt: '2026-12-26T15:00:00Z',
+    },
+  };
+}
+
+function singleLostPick(): PickRecord {
+  return {
+    id: 'sg_1',
+    result: 'lost',
+    settledAt: '2026-12-27T10:00:00Z',
+    analysis: {
+      query: { home: 'Leeds', away: 'Burnley', competitionId: 'champ', market: 'double_chance', side: '12', raw: 'Leeds vs Burnley 12' },
+      tier: 'A',
+      base: { market: 'double_chance', probability: 0.76, method: 'goals-dixon-coles', sampleSize: 18 },
+      probability: 0.76,
+      probLow: 0.71,
+      probHigh: 0.81,
+      confidence: 'high',
+      drivers: [],
+      tailRisks: [],
+      evidence: [],
+      gaps: [],
+      createdAt: '2026-12-27T08:00:00Z',
+    },
+  };
+}
+
+test('extractLostLegsFromPicks pulls lost legs from tickets and singles while ignoring won legs', () => {
+  const lost = extractLostLegsFromPicks([ticketPick(), singleLostPick()]);
+  assert.equal(lost.length, 2);
+  assert.equal(lost[0].home, 'Leeds'); // newer settledAt first
+  assert.equal(lost[1].home, 'Ipswich');
+  assert.equal(lost[1].market, 'cards_ou');
+  assert.equal(lost[1].line, 2.5);
+});
+
+test('selectRelevantLessons prioritizes matching teams and league+market over unrelated lessons, and ignores paused lessons', () => {
+  const lessons: LossLesson[] = [
+    {
+      id: 'l1',
+      home: 'Ipswich',
+      away: 'Brentford',
+      match: 'Ipswich vs Brentford',
+      competitionId: 'epl',
+      market: 'cards_ou',
+      side: 'over',
+      line: 2.5,
+      label: 'Over 2.5 cards',
+      summary: 'Only 11 total fouls.',
+      causeType: 'tactical_tempo',
+      hiddenFactors: ['Low-tempo game with only 11 fouls'],
+      lesson: 'Lower Over cards when both sides keep foul counts low.',
+      appliesTo: 'team',
+      sources: [],
+      checkedAt: '2026-12-26T21:00:00Z',
+      active: true,
+    },
+    {
+      id: 'l2',
+      home: 'Roma',
+      away: 'Lazio',
+      match: 'Roma vs Lazio',
+      competitionId: 'seriea',
+      market: 'goals_ou',
+      side: 'over',
+      line: 2.5,
+      label: 'Over 2.5 goals',
+      summary: 'Heavy rain slowed pitch.',
+      causeType: 'weather_pitch',
+      hiddenFactors: ['Waterlogged pitch'],
+      lesson: 'Check pitch/weather before backing Over goals.',
+      appliesTo: 'market',
+      sources: [],
+      checkedAt: '2026-12-25T21:00:00Z',
+      active: true,
+    },
+    {
+      id: 'l3',
+      home: 'Ipswich',
+      away: 'Fulham',
+      match: 'Ipswich vs Fulham',
+      competitionId: 'epl',
+      market: 'cards_ou',
+      side: 'over',
+      label: 'Over 3.5 cards',
+      summary: 'Paused lesson.',
+      causeType: 'variance',
+      hiddenFactors: [],
+      lesson: 'Should not be returned.',
+      appliesTo: 'team',
+      sources: [],
+      checkedAt: '2026-12-27T01:00:00Z',
+      active: false,
+    },
+  ];
+
+  const picked = selectRelevantLessons(lessons, { home: 'Ipswich', away: 'Everton', competitionId: 'epl', market: 'cards_ou' }, 5);
+  assert.equal(picked.length, 1);
+  assert.match(picked[0], /Ipswich|foul/i);
+  assert.doesNotMatch(picked[0], /Should not be returned/);
+
+  const merged = mergeLesson(lessons, { ...lessons[0], lesson: 'Updated lesson' });
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].lesson, 'Updated lesson');
+});

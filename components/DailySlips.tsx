@@ -9,6 +9,7 @@ import { ALL_MARKETS, DEFAULT_EST_MARGIN, HARD_DRAW_MAX, HARD_DRAW_MIN, HARD_MAX
 import type { DailyFilters, DailyLeg, DailySlip, OuSide, RankMode } from '@/lib/dailySlips';
 import { activeMonitoredMatchKeys, analyzeLossGuard, DEFAULT_GUARD_PREFS, evaluateLegGuard, loadGuardPrefs } from '@/lib/lossGuard';
 import type { GuardPrefs } from '@/lib/lossGuard';
+import { loadLossLessons, selectRelevantLessons } from '@/lib/lossLessons';
 import type { SlipLeg } from '@/lib/slip';
 import { useApp } from '@/components/AppProvider';
 import { apiFetch } from '@/lib/apiFetch';
@@ -609,10 +610,11 @@ export default function DailySlips() {
       const newsShortlist = orderByPriority(workingLegs).slice(0, 12);
       try {
         ctl.current = new AbortController();
+        const priorLessons = selectRelevantLessons(loadLossLessons(), { markets: f.markets }, 6);
         const nr = await apiFetch('/api/daily-news', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ legs: newsShortlist, filters: f }),
+          body: JSON.stringify({ legs: newsShortlist, filters: f, ...(priorLessons.length > 0 ? { lessons: priorLessons } : {}) }),
           signal: ctl.current.signal,
         });
         if (nr.ok) {

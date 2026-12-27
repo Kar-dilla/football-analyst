@@ -176,7 +176,7 @@ function runModel(data: MatchData): BaseResult | null {
   }
 }
 
-export async function analyze(raw: string, threshold: number, gap?: GapFacts, competitionId?: string, presetQuery?: ParsedQuery): Promise<Analysis> {
+export async function analyze(raw: string, threshold: number, gap?: GapFacts, competitionId?: string, presetQuery?: ParsedQuery, lessons?: string[]): Promise<Analysis> {
   const query = presetQuery ? { ...presetQuery } : await parseQuery(raw);
   const forced = competitionId ? getCompetition(competitionId) : null;
   if (forced) query.competitionId = forced.id;
@@ -202,7 +202,7 @@ export async function analyze(raw: string, threshold: number, gap?: GapFacts, co
   const flags: Flag[] = [...computeFlags(data)];
   for (const item of gap?.injuries ?? []) flags.push({ key: 'injury', label: item, impact: 'down', source: 'user' });
   for (const item of gap?.lateNews ?? []) flags.push({ key: 'news', label: item, impact: 'neutral', source: 'user' });
-  const ai = await adjust(data, base, flags);
+  const ai = await adjust(data, base, flags, lessons);
   // shift every row of the chosen side by the AI delta so ladder, safe and safestLine agree with the headline probability
   const side = query.side;
   const delta = ai.probability - base.probability;

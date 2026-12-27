@@ -23,7 +23,7 @@ type Side = NonNullable<ParsedQuery['side']>;
 type LineGroup = keyof AllowedLines;
 const GROUPS = ['goals', 'btts', 'result', 'doublechance', 'firsthalf', 'secondhalf', 'corners', 'cards', 'handicap', 'fhdc', 'shdc'];
 const NUDGE_SYSTEM =
-  'You adjust model probabilities for football bets using only the supplied news, flags and user facts. For each candidate return a shift between -0.08 and 0.08 and a note of at most 100 characters. Shift only when the supplied text clearly affects that bet (for example a key attacker out lowers over and BTTS bets; a rotated or tired side raises under and draw bets). Otherwise shift 0. Never invent facts. Return ONLY JSON {adjustments:[{id,shift,note}]}.';
+  'You adjust model probabilities for football bets using only the supplied news, flags, user facts, and priorLossLessons. For each candidate return a shift between -0.08 and 0.08 and a note of at most 100 characters. Shift only when the supplied text clearly affects that bet (for example a key attacker out lowers over and BTTS bets; a rotated or tired side raises under and draw bets; a matching priorLossLessons warning on the same team, ref, or market warrants a cautious downward shift when the current setup resembles it). Otherwise shift 0. Never invent facts. Return ONLY JSON {adjustments:[{id,shift,note}]}.';
 
 const r2 = (x: number) => Math.round(x * 100) / 100;
 const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
@@ -61,7 +61,7 @@ function price(data: MatchData, q: ParsedQuery): BaseResult | null {
 }
 
 // opts.extra: also price handicap and half double-chance legs (used by the daily slip scan only; Picks never sets it).
-export async function bestPicks(match: string, competitionId: string, mine?: string, allowed?: AllowedLines, maxProbability?: number, opts?: { skipAi?: boolean; skipNews?: boolean; all?: boolean; extra?: boolean }): Promise<BestResult> {
+export async function bestPicks(match: string, competitionId: string, mine?: string, allowed?: AllowedLines, maxProbability?: number, opts?: { skipAi?: boolean; skipNews?: boolean; all?: boolean; extra?: boolean; lessons?: string[] }): Promise<BestResult> {
   const parts = match.trim().split(/\s+(?:vs\.?|v|-)\s+/i).map((s) => s.trim());
   if (parts.length !== 2 || !parts[0] || !parts[1]) throw new Error('NO_DATA: Type the match as "Team A vs Team B".');
   const [home, away] = parts;
@@ -152,8 +152,9 @@ export async function bestPicks(match: string, competitionId: string, mine?: str
   // Live-info nudge: ONE AI call, max +-8 points, all-or-nothing
   const gap = data.gap;
   const gapN = (gap?.injuries?.length ?? 0) + (gap?.expectedLineup?.length ?? 0) + (gap?.lateNews?.length ?? 0);
+  const priorLessons = (opts?.lessons ?? []).filter((x) => typeof x === 'string' && x.trim().length > 0).slice(0, 6).map((s) => s.trim().slice(0, 220));
   let applied = false;
-  if (!opts?.skipAi && (data.news.length > 0 || gapN > 0)) {
+  if (!opts?.skipAi && (data.news.length > 0 || gapN > 0 || priorLessons.length > 0)) {
     const cap = maxProbability === undefined ? 1 : maxProbability;
     // only shortlist bets that could still land in the 55%..cap window after a max 8-point shift
     const short = items
@@ -169,6 +170,7 @@ export async function bestPicks(match: string, competitionId: string, mine?: str
         flags: computeFlags(data).slice(0, 12).map((f) => f.label.slice(0, 120)),
         news: data.news.slice(0, 3).map((s) => s.slice(0, 300)),
         facts: { injuries: cut(gap?.injuries), expectedLineup: cut(gap?.expectedLineup), lateNews: cut(gap?.lateNews) },
+        ...(priorLessons.length > 0 ? { priorLossLessons: priorLessons } : {}),
         candidates: short.map((c, i) => ({ id: ids[i], label: c.label, p: c.modelProbability })),
       };
       const out = (await callJSON(NUDGE_SYSTEM, JSON.stringify(ctx))) as { adjustments?: unknown } | null;

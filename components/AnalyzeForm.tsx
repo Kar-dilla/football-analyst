@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiFetch } from '@/lib/apiFetch';
+import { loadLossLessons, selectRelevantLessons } from '@/lib/lossLessons';
 import { allCompetitions } from '@/lib/registry';
 import type { Analysis } from '@/lib/types';
 import FixturePicker from '@/components/FixturePicker';
@@ -81,6 +82,18 @@ export default function AnalyzeForm(props: { onResult: (analysis: Analysis, thre
     try {
       const body: Record<string, unknown> = { raw: text, threshold: pct / 100 };
       if (competitionId) body.competitionId = competitionId;
+      const matchPart = extractMatchPart(text);
+      const teamPair = matchPart ? matchPart.split(/\s+(?:vs\.?|v)\s+/i) : [];
+      const lessons = selectRelevantLessons(
+        loadLossLessons(),
+        {
+          home: teamPair[0]?.trim(),
+          away: teamPair[1]?.trim(),
+          competitionId: competitionId || undefined,
+        },
+        5,
+      );
+      if (lessons.length > 0) body.lessons = lessons;
       const res = await apiFetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {

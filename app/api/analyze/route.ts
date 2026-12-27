@@ -73,8 +73,14 @@ export async function POST(req: Request): Promise<Response> {
     if (!injuries || !expectedLineup || !lateNews || weather === null || referee === null) return bad();
     gap = { injuries, expectedLineup, weather, referee: referee || undefined, lateNews };
   }
+  let lessons: string[] | undefined;
+  if (b.lessons !== undefined && b.lessons !== null) {
+    if (!Array.isArray(b.lessons) || b.lessons.length > 8) return bad();
+    if (!b.lessons.every((x) => typeof x === 'string' && x.length <= 220)) return bad();
+    lessons = (b.lessons as string[]).map((x) => x.trim()).filter(Boolean);
+  }
   try {
-    return json(await analyze(raw, t, gap, cid, pq));
+    return json(await analyze(raw, t, gap, cid, pq, lessons));
   } catch (e) {
     return fail(e);
   }

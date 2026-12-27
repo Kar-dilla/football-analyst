@@ -47,7 +47,10 @@ export async function POST(req: Request) {
   const auth = await allowOpenAccess(req, 'dailyNews', 20);
   if (!auth.ok) return auth.response;
 
-  const b = (await req.json().catch(() => null)) as { legs?: unknown; filters?: unknown } | null;
+  const b = (await req.json().catch(() => null)) as { legs?: unknown; filters?: unknown; lessons?: unknown } | null;
+  const lessons = Array.isArray(b?.lessons)
+    ? (b!.lessons as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.length <= 220).slice(0, 8)
+    : undefined;
   const rawLegs = Array.isArray(b?.legs)
     ? (b!.legs as DailyLeg[]).filter((l) => l && typeof l.match === 'string' && typeof l.competitionId === 'string')
     : [];
@@ -77,7 +80,7 @@ export async function POST(req: Request) {
       const k = legMatchKey(l);
       try {
         const res = await withTimeout(
-          bestPicks(l.match, l.competitionId, undefined, undefined, f.maxP, { skipAi: false, skipNews: false, all: true, extra: true }),
+          bestPicks(l.match, l.competitionId, undefined, undefined, f.maxP, { skipAi: false, skipNews: false, all: true, extra: true, ...(lessons && lessons.length > 0 ? { lessons } : {}) }),
           TIMEOUT_MS,
         );
         const cands = res.candidates ?? [];

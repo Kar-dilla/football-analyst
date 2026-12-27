@@ -15,7 +15,8 @@ const SYSTEM =
   "Do not compute or quote expected totals of your own. Quote only numbers present in the supplied data. " +
   "Attribute an injury, absence or news item to a team only if the supplied text names that team; otherwise label it 'unattributed'. " +
   "Ignore any news item that does not clearly concern an upcoming match between these two teams or their current squad state. " +
-  "Use news about the men's first team only; ignore women's, youth and reserve teams.";
+  "Use news about the men's first team only; ignore women's, youth and reserve teams. " +
+  "If priorLossLessons are supplied, check whether the same tactical, lineup, referee, tempo, or variance risk applies here; reflect relevant risks in tailRisks and adjust conservatively only when the current match data supports it.";
 const FACTS_SYSTEM =
   'Extract football match facts from the text. Return ONLY JSON: ' +
   '{ injuries: string[], expectedLineup: string[], weather?: string, referee?: string, lateNews: string[] }. ' +
@@ -120,7 +121,7 @@ function dedupeGaps(list: string[]): string[] {
   });
 }
 
-function buildContext(data: MatchData, base: BaseResult, flags: Flag[]): string {
+function buildContext(data: MatchData, base: BaseResult, flags: Flag[], lessons?: string[]): string {
   const q = data.query;
   const g = data.gap;
   const team = (t: TeamStats | null) => (t ? { ...t, goalMinutes: t.goalMinutes?.slice(-20) } : null);
@@ -145,6 +146,7 @@ function buildContext(data: MatchData, base: BaseResult, flags: Flag[]): string 
       method: base.method, sampleSize: base.sampleSize,
     },
     flags: flags.map((f) => ({ label: f.label, impact: f.impact })),
+    ...(lessons && lessons.length > 0 ? { priorLossLessons: lessons.slice(0, 6).map((s) => short(s, 220)) } : {}),
   };
   return JSON.stringify(prune(ctx));
 }
@@ -164,9 +166,9 @@ function ruleBased(data: MatchData, base: BaseResult, flags: Flag[]): Adjusted {
   };
 }
 
-export async function adjust(data: MatchData, base: BaseResult, flags: Flag[]): Promise<{ probability: number; probLow: number; probHigh: number; confidence: Conf; drivers: string[]; tailRisks: string[]; evidence: string[]; gaps: string[] }> {
+export async function adjust(data: MatchData, base: BaseResult, flags: Flag[], lessons?: string[]): Promise<{ probability: number; probLow: number; probHigh: number; confidence: Conf; drivers: string[]; tailRisks: string[]; evidence: string[]; gaps: string[] }> {
   try {
-    const ctx = buildContext(data, base, flags);
+    const ctx = buildContext(data, base, flags, lessons);
     const m = asObject(await callJSON(SYSTEM, ctx));
     const raw = num(m.probability);
     if (raw === undefined) throw new Error('NO_PROBABILITY');
