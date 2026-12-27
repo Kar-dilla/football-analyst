@@ -306,9 +306,7 @@ function cleanDraws(legs: DailyLeg[], f: DailyFilters): DailyLeg[] {
   );
 }
 
-function pick(pool: DailyLeg[], target: number, maxLegs: number, estMargin: number, strictTarget: boolean): DailyLeg[] {
-  const lo = strictTarget ? target - 1e-6 : target * 0.85;
-  const hi = strictTarget ? target * 1.35 : target * 1.25;
+function greedyPick(pool: DailyLeg[], target: number, maxLegs: number, estMargin: number, lo: number, hi: number): { chosen: DailyLeg[]; odds: number } {
   const chosen: DailyLeg[] = [];
   let o = 1;
   for (const l of pool) {
@@ -316,7 +314,7 @@ function pick(pool: DailyLeg[], target: number, maxLegs: number, estMargin: numb
     chosen.push(l);
     o *= bookOddOf(l, estMargin).odd;
   }
-  if (o >= lo && o <= hi) return chosen;
+  if (o >= lo && o <= hi) return { chosen, odds: o };
   if (o > hi && chosen.length > 0) {
     // last leg overshot: swap it for the unused leg that lands closest to the target
     const lastOdd = bookOddOf(chosen[chosen.length - 1], estMargin).odd;
@@ -333,7 +331,32 @@ function pick(pool: DailyLeg[], target: number, maxLegs: number, estMargin: numb
         bestLeg = c;
       }
     }
-    if (bestLeg) return [...chosen.slice(0, -1), bestLeg];
+    if (bestLeg) {
+      const swapped = [...chosen.slice(0, -1), bestLeg];
+      return { chosen: swapped, odds: base * bookOddOf(bestLeg, estMargin).odd };
+    }
+  }
+  return { chosen: [], odds: o };
+}
+
+function pick(pool: DailyLeg[], target: number, maxLegs: number, estMargin: number, strictTarget: boolean): DailyLeg[] {
+  const lo = strictTarget ? target - 1e-6 : target * 0.85;
+  const hi = strictTarget ? target * 1.35 : target * 1.25;
+  const first = greedyPick(pool, target, maxLegs, estMargin, lo, hi);
+  if (first.chosen.length > 0) return first.chosen;
+
+  // If the first pass stopped at maxLegs below the target because it grabbed very short-odds legs first,
+  // retry using only legs that can average the target within maxLegs (preserving safe/value order), then highest odds first.
+  if (first.odds < lo && maxLegs >= 1 && pool.length > 0) {
+    const minAvg = Math.pow(lo, 1 / maxLegs);
+    const gePool = pool.filter((l) => bookOddOf(l, estMargin).odd >= minAvg - 1e-9);
+    if (gePool.length > 0) {
+      const second = greedyPick(gePool, target, maxLegs, estMargin, lo, hi);
+      if (second.chosen.length > 0) return second.chosen;
+    }
+    const byOddDesc = [...pool].sort((a, b) => bookOddOf(b, estMargin).odd - bookOddOf(a, estMargin).odd || b.probability - a.probability);
+    const third = greedyPick(byOddDesc, target, maxLegs, estMargin, lo, hi);
+    if (third.chosen.length > 0) return third.chosen;
   }
   return [];
 }
