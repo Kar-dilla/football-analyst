@@ -385,7 +385,7 @@ export default function MonitoredGames() {
                   {picks.some((p) => p.id === ticketLogIdOf(t.ticketId)) ? (
                     <>
                       <span className="badge ok" style={{ fontSize: 10, padding: '2px 7px' }}>In Log</span>
-                      <Link href="/log" className="label" style={{ textDecoration: 'underline', fontWeight: 600 }}>
+                      <Link href="/log?tab=history" className="label" style={{ textDecoration: 'underline', fontWeight: 600 }}>
                         View in Log →
                       </Link>
                     </>
@@ -514,7 +514,7 @@ export default function MonitoredGames() {
                     picks.some((p) => p.id === monitoredLogIdOf(g)) ? (
                       <>
                         <span className="badge ok" style={{ fontSize: 10, padding: '2px 7px' }}>In Log</span>
-                        <Link href="/log" className="label" style={{ textDecoration: 'underline', fontWeight: 600 }}>
+                        <Link href="/log?tab=history" className="label" style={{ textDecoration: 'underline', fontWeight: 600 }}>
                           View in Log →
                         </Link>
                       </>

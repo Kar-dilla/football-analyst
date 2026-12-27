@@ -979,7 +979,7 @@ export default function DailySlips() {
       {guardSkipMsg && (
         <Notice tone="warn">
           {guardSkipMsg}{' '}
-          <Link href="/log" style={{ textDecoration: 'underline', fontWeight: 600 }}>Review in Log →</Link>
+          <Link href="/log?tab=stats" style={{ textDecoration: 'underline', fontWeight: 600 }}>Loss Guard in Log →</Link>
         </Notice>
       )}
       {scan && scan.legs === 0 && (

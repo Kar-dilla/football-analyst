@@ -6,7 +6,7 @@ import { computeStats } from '@/lib/stats';
 import type { PnlGroup, PnlPoint } from '@/lib/stats';
 import { getCompetition } from '@/lib/registry';
 import { useApp } from '@/components/AppProvider';
-import { analyzeLossGuard, DEFAULT_GUARD_PREFS, loadGuardPrefs, saveGuardPrefs } from '@/lib/lossGuard';
+import { activeMonitoredMatchKeys, analyzeLossGuard, DEFAULT_GUARD_PREFS, loadGuardPrefs, saveGuardPrefs } from '@/lib/lossGuard';
 import type { GuardPrefs } from '@/lib/lossGuard';
 import { Accordion, EmptyState, Notice, Stat } from '@/components/ui';
 
@@ -130,10 +130,8 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
     () => analyzeLossGuard(picks, monitored, (id) => getCompetition(id)?.name ?? id.toUpperCase()),
     [picks, monitored],
   );
+  const activeMonCount = useMemo(() => activeMonitoredMatchKeys(monitored).size, [monitored]);
   const s = computeStats(picks);
-  if (s.settled === 0 && guard.warnings.length === 0) {
-    return <EmptyState title="No results yet" body="Stats, P&L, and Loss Guard appear after picks settle from Monitor or Log." />;
-  }
   const r = s.roi;
   const kinds: [string, Rate][] = [['Pre-match', s.byKind.prematch], ['Live', s.byKind.live]];
   const streakLabel = s.streak.type ? `${s.streak.type}${s.streak.count}` : '-';
@@ -172,6 +170,14 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
             {guardPrefs.autoSkipStrong ? 'Auto-avoid strong leaks (8+ legs)' : 'Auto-avoid strong leaks: off'}
           </button>
         </div>
+
+        {activeMonCount > 0 && (
+          <div className="label" style={{ color: guardPrefs.skipMonitoredMatches ? 'var(--accent)' : 'var(--muted)' }}>
+            {guardPrefs.skipMonitoredMatches
+              ? `Currently skipping ${activeMonCount} active ${activeMonCount === 1 ? 'match' : 'matches'} from Slips → Monitor so new slips don't double up.`
+              : `${activeMonCount} active ${activeMonCount === 1 ? 'match' : 'matches'} in Slips → Monitor (duplicate protection is off).`}
+          </div>
+        )}
 
         {guard.warnings.length === 0 ? (
           <div className="label" style={{ color: 'var(--muted)' }}>No repeating leaks detected yet. As tickets and picks settle, weak markets, leagues, and same-match double exposure show up here.</div>
@@ -220,7 +226,11 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
         )}
       </div>
 
-      {s.early && <Notice tone="warn">Only {s.settled} settled picks so far. Aim for 100+ picks to judge real edge.</Notice>}
+      {s.settled === 0 ? (
+        <EmptyState title="No settled picks yet" body="P&L, CLV, and reliability stats appear here once picks settle from Monitor or Log." />
+      ) : (
+        <>
+          {s.early && <Notice tone="warn">Only {s.settled} settled picks so far. Aim for 100+ picks to judge real edge.</Notice>}
 
       <div className="card stack">
         <div className="eyebrow" style={{ color: 'var(--muted)' }}>Profit &amp; Loss (P&amp;L)</div>
@@ -313,7 +323,9 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
             </tbody>
           </table>
         </div>
-      </Accordion>
+          </Accordion>
+        </>
+      )}
     </div>
   );
 }

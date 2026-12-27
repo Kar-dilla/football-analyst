@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Pick } from '@/lib/types';
 import OpenPicks from '@/components/OpenPicks';
 import History from '@/components/History';
@@ -20,6 +20,12 @@ function download(picks: Pick[]) {
 
 export default function PickLog({ picks, onChange }: { picks: Pick[]; onChange: () => void }) {
   const [seg, setSeg] = useState<Seg>('open');
+  useEffect(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    if (tab === 'open' || tab === 'history' || tab === 'stats') {
+      setSeg(tab);
+    }
+  }, []);
   const nOpen = picks.filter((p) => p.result === undefined).length;
   return (
     <div className="stack">
