@@ -1,9 +1,13 @@
 'use client';
 
+import { useEffect, useMemo, useState } from 'react';
 import type { Pick } from '@/lib/types';
 import { computeStats } from '@/lib/stats';
 import type { PnlGroup, PnlPoint } from '@/lib/stats';
 import { getCompetition } from '@/lib/registry';
+import { useApp } from '@/components/AppProvider';
+import { analyzeLossGuard, DEFAULT_GUARD_PREFS, loadGuardPrefs, saveGuardPrefs } from '@/lib/lossGuard';
+import type { GuardPrefs } from '@/lib/lossGuard';
 import { Accordion, EmptyState, Notice, Stat } from '@/components/ui';
 
 type Rate = { n: number; rate: number };
@@ -99,13 +103,123 @@ function Rates({ rows, name }: { rows: Record<string, Rate>; name?: (k: string) 
 }
 
 export default function StatsView({ picks }: { picks: Pick[] }) {
+  const { monitored } = useApp();
+  const [guardPrefs, setGuardPrefs] = useState<GuardPrefs>(DEFAULT_GUARD_PREFS);
+  useEffect(() => {
+    setGuardPrefs(loadGuardPrefs());
+  }, []);
+
+  const updatePrefs = (next: GuardPrefs) => {
+    setGuardPrefs(next);
+    saveGuardPrefs(next);
+  };
+  const toggleBlocked = (key: string) => {
+    const has = guardPrefs.blockedKeys.includes(key);
+    const blockedKeys = has ? guardPrefs.blockedKeys.filter((k) => k !== key) : [...guardPrefs.blockedKeys, key];
+    const mutedKeys = has ? guardPrefs.mutedKeys : guardPrefs.mutedKeys.filter((k) => k !== key);
+    updatePrefs({ ...guardPrefs, blockedKeys, mutedKeys });
+  };
+  const toggleMuted = (key: string) => {
+    const has = guardPrefs.mutedKeys.includes(key);
+    const mutedKeys = has ? guardPrefs.mutedKeys.filter((k) => k !== key) : [...guardPrefs.mutedKeys, key];
+    const blockedKeys = has ? guardPrefs.blockedKeys : guardPrefs.blockedKeys.filter((k) => k !== key);
+    updatePrefs({ ...guardPrefs, blockedKeys, mutedKeys });
+  };
+
+  const guard = useMemo(
+    () => analyzeLossGuard(picks, monitored, (id) => getCompetition(id)?.name ?? id.toUpperCase()),
+    [picks, monitored],
+  );
   const s = computeStats(picks);
-  if (s.settled === 0) return <EmptyState title="No results yet" body="Stats and P&L appear after you mark picks Won or Lost." />;
+  if (s.settled === 0 && guard.warnings.length === 0) {
+    return <EmptyState title="No results yet" body="Stats, P&L, and Loss Guard appear after picks settle from Monitor or Log." />;
+  }
   const r = s.roi;
   const kinds: [string, Rate][] = [['Pre-match', s.byKind.prematch], ['Live', s.byKind.live]];
   const streakLabel = s.streak.type ? `${s.streak.type}${s.streak.count}` : '-';
   return (
     <div className="stack">
+      <div className="card stack" style={{ gap: 10 }}>
+        <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <div className="stack" style={{ gap: 2 }}>
+            <span className="eyebrow" style={{ color: 'var(--muted)' }}>Loss Guard (Auto-learning)</span>
+            <span className="label">Checks settled picks &amp; ticket legs ({guard.totalLegs} analyzed) to flag and skip repeating losses.</span>
+          </div>
+          {guard.warnings.length > 0 && (
+            <span className="badge warn" style={{ fontSize: 11, padding: '2px 8px' }}>
+              {guard.warnings.length} {guard.warnings.length === 1 ? 'pattern' : 'patterns'}
+            </span>
+          )}
+        </div>
+
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={guardPrefs.skipMonitoredMatches ? 'btn secondary sm' : 'btn ghost sm'}
+            aria-pressed={guardPrefs.skipMonitoredMatches}
+            onClick={() => updatePrefs({ ...guardPrefs, skipMonitoredMatches: !guardPrefs.skipMonitoredMatches })}
+            style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
+          >
+            {guardPrefs.skipMonitoredMatches ? 'Skipping active Monitor matches' : 'Skip active Monitor matches: off'}
+          </button>
+          <button
+            type="button"
+            className={guardPrefs.autoSkipStrong ? 'btn secondary sm' : 'btn ghost sm'}
+            aria-pressed={guardPrefs.autoSkipStrong}
+            onClick={() => updatePrefs({ ...guardPrefs, autoSkipStrong: !guardPrefs.autoSkipStrong })}
+            style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
+          >
+            {guardPrefs.autoSkipStrong ? 'Auto-avoid strong leaks (8+ legs)' : 'Auto-avoid strong leaks: off'}
+          </button>
+        </div>
+
+        {guard.warnings.length === 0 ? (
+          <div className="label" style={{ color: 'var(--muted)' }}>No repeating leaks detected yet. As tickets and picks settle, weak markets, leagues, and same-match double exposure show up here.</div>
+        ) : (
+          <div className="stack" style={{ gap: 8 }}>
+            {guard.warnings.map((w) => {
+              const isBlocked = guardPrefs.blockedKeys.includes(w.key) || (guardPrefs.autoSkipStrong && w.severity === 'strong' && !guardPrefs.mutedKeys.includes(w.key));
+              const isMuted = guardPrefs.mutedKeys.includes(w.key);
+              return (
+                <div key={w.key} className="stack" style={{ gap: 4, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span className={w.severity === 'strong' ? 'badge bad' : 'badge warn'} style={{ fontSize: 10, padding: '1px 7px' }}>
+                        {w.severity === 'strong' ? 'Strong pattern' : 'Early signal'}
+                      </span>
+                      <span style={{ fontWeight: 700, fontSize: 14 }}>{w.title}</span>
+                    </div>
+                    {w.actionable && (
+                      <div className="row" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className={isBlocked ? 'btn sm' : 'btn secondary sm'}
+                          style={{ minHeight: 26, padding: '0 9px', fontSize: 11 }}
+                          onClick={() => toggleBlocked(w.key)}
+                        >
+                          {guardPrefs.blockedKeys.includes(w.key) ? 'Avoiding ✓' : isBlocked ? 'Auto-avoiding' : 'Avoid in Slips'}
+                        </button>
+                        {w.severity === 'strong' && (
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            style={{ minHeight: 26, padding: '0 8px', fontSize: 11 }}
+                            onClick={() => toggleMuted(w.key)}
+                          >
+                            {isMuted ? 'Unmute' : 'Ignore'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="label">{w.detail}</div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {s.early && <Notice tone="warn">Only {s.settled} settled picks so far. Aim for 100+ picks to judge real edge.</Notice>}
 
       <div className="card stack">

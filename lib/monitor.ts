@@ -117,6 +117,7 @@ export function pickFromMonitoredTicket(
   result: 'won' | 'lost' | 'void',
   ticketOdds?: number,
   ticketProb?: number,
+  legEvidence?: string[],
 ): PickRecord | null {
   if (legs.length === 0) return null;
   const prodProb = legs.reduce((a, l) => a * Math.min(0.999, Math.max(0.01, l.probability)), 1);
@@ -167,7 +168,7 @@ export function pickFromMonitoredTicket(
       drivers: legs.slice(0, 12).map((l) => `${l.match}: ${l.label}`),
       tailRisks: [],
       flags: [],
-      evidence: [],
+      evidence: (legEvidence ?? []).slice(0, 20),
       gaps: [],
       needs: [],
       sources: [],

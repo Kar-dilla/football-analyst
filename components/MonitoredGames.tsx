@@ -1,11 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '@/components/AppProvider';
 import { apiFetch } from '@/lib/apiFetch';
 import { monitoredLiveHref, monitoredLogIdOf, monitoredToResultLeg, pickFromMonitored, pickFromMonitoredTicket, ticketLogIdOf } from '@/lib/monitor';
 import type { MonitoredGame } from '@/lib/monitor';
+import { formatTicketLegEvidence } from '@/lib/lossGuard';
 import { resultKey } from '@/lib/settleLeg';
 import type { LegOutcome } from '@/lib/settleLeg';
 import { IconClose } from '@/components/icons';
@@ -119,12 +120,13 @@ function summarizeTicket(ticketId: string, items: EnrichedItem[]): TicketGroup {
 }
 
 export default function MonitoredGames() {
-  const { monitored, removeMonitored, removeMonitoredBatch, picks, addPickRecord, notify } = useApp();
+  const { monitored, removeMonitored, removeMonitoredBatch, picks, picksReady, addPickRecord, notify } = useApp();
   const [results, setResults] = useState<Record<string, LegOutcome>>({});
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [filter, setFilter] = useState<FilterTab>('all');
   const [checkedAt, setCheckedAt] = useState<number>(0);
+  const autoLoggedRef = useRef<Set<string>>(new Set());
 
   const refresh = useCallback(async (items: MonitoredGame[] = monitored, silent = false) => {
     if (items.length === 0) return;
@@ -168,35 +170,73 @@ export default function MonitoredGames() {
     return () => clearInterval(id);
   }, [monitored, results, refresh]);
 
+  const { tickets, singles } = useMemo(() => {
+    const ticketMap = new Map<string, EnrichedItem[]>();
+    const singleItems: EnrichedItem[] = [];
+    for (const g of monitored) {
+      const out = results[resultKey(monitoredToResultLeg(g))];
+      const item: EnrichedItem = { g, out, phase: phaseOf(out, g.kickoff) };
+      if (g.ticketId) {
+        const arr = ticketMap.get(g.ticketId) ?? [];
+        arr.push(item);
+        ticketMap.set(g.ticketId, arr);
+      } else {
+        singleItems.push(item);
+      }
+    }
+    const groupedTickets: TicketGroup[] = Array.from(ticketMap.entries())
+      .map(([tid, items]) => summarizeTicket(tid, items))
+      .sort((a, b) => b.addedAt - a.addedAt);
+    return { tickets: groupedTickets, singles: singleItems };
+  }, [monitored, results]);
+
+  // Auto-log settled tickets and single picks to the Log tab (History + Stats) once picks have finished loading.
+  useEffect(() => {
+    if (!picksReady || monitored.length === 0) return;
+    const existingIds = new Set(picks.map((p) => p.id));
+    let newlyLogged = 0;
+
+    for (const t of tickets) {
+      if (t.phase !== 'finished' || (t.verdict !== 'won' && t.verdict !== 'lost' && t.verdict !== 'void')) continue;
+      const logId = ticketLogIdOf(t.ticketId);
+      if (existingIds.has(logId) || autoLoggedRef.current.has(logId)) continue;
+      const legEvidence = t.items
+        .filter((x) => x.out && (x.out.status === 'won' || x.out.status === 'lost' || x.out.status === 'void'))
+        .map((x) => formatTicketLegEvidence(x.g, x.out!.status as 'won' | 'lost' | 'void'));
+      const rec = pickFromMonitoredTicket(t.ticketId, t.title, t.items.map((x) => x.g), t.verdict, t.odds, t.prob, legEvidence);
+      if (!rec) continue;
+      autoLoggedRef.current.add(logId);
+      existingIds.add(logId);
+      addPickRecord(rec);
+      newlyLogged++;
+    }
+
+    for (const s of singles) {
+      if (s.phase !== 'finished' || !s.out) continue;
+      if (s.out.status !== 'won' && s.out.status !== 'lost' && s.out.status !== 'void') continue;
+      const logId = monitoredLogIdOf(s.g);
+      if (existingIds.has(logId) || autoLoggedRef.current.has(logId)) continue;
+      const rec = pickFromMonitored(s.g, s.out.status);
+      if (!rec) continue;
+      autoLoggedRef.current.add(logId);
+      existingIds.add(logId);
+      addPickRecord(rec);
+      newlyLogged++;
+    }
+
+    if (newlyLogged > 0) {
+      notify(`Auto-logged ${newlyLogged} settled ${newlyLogged === 1 ? 'result' : 'results'} to Log`);
+    }
+  }, [picksReady, monitored.length, tickets, singles, picks, addPickRecord, notify]);
+
   if (monitored.length === 0) {
     return (
       <EmptyState
         title="No monitored tickets or picks yet"
-        body="Tap Add and monitor ticket on any slip in Daily slips or Live slips (or Add and monitor on a single pick) to track Not started, Live, Finished, and Won / Lost right here."
+        body="Tap Add and monitor ticket on any slip in Daily slips or Live slips (or Add and monitor on a single pick) to track Not started, Live, Finished, and auto-log results to the Log tab."
       />
     );
   }
-
-  const enriched: EnrichedItem[] = monitored.map((g) => {
-    const out = results[resultKey(monitoredToResultLeg(g))];
-    return { g, out, phase: phaseOf(out, g.kickoff) };
-  });
-
-  const ticketMap = new Map<string, EnrichedItem[]>();
-  const singles: EnrichedItem[] = [];
-  for (const it of enriched) {
-    if (it.g.ticketId) {
-      const arr = ticketMap.get(it.g.ticketId) ?? [];
-      arr.push(it);
-      ticketMap.set(it.g.ticketId, arr);
-    } else {
-      singles.push(it);
-    }
-  }
-
-  const tickets: TicketGroup[] = Array.from(ticketMap.entries())
-    .map(([tid, items]) => summarizeTicket(tid, items))
-    .sort((a, b) => b.addedAt - a.addedAt);
 
   const allEntries: Array<{ kind: 'ticket'; phase: Phase; won: boolean; lost: boolean } | { kind: 'single'; phase: Phase; won: boolean; lost: boolean }> = [
     ...tickets.map((t) => ({ kind: 'ticket' as const, phase: t.phase, won: t.verdict === 'won', lost: t.verdict === 'lost' })),
@@ -236,7 +276,10 @@ export default function MonitoredGames() {
 
   const logSettledTicket = (t: TicketGroup) => {
     if (t.verdict !== 'won' && t.verdict !== 'lost' && t.verdict !== 'void') return;
-    const rec = pickFromMonitoredTicket(t.ticketId, t.title, t.items.map((x) => x.g), t.verdict, t.odds, t.prob);
+    const legEvidence = t.items
+      .filter((x) => x.out && (x.out.status === 'won' || x.out.status === 'lost' || x.out.status === 'void'))
+      .map((x) => formatTicketLegEvidence(x.g, x.out!.status as 'won' | 'lost' | 'void'));
+    const rec = pickFromMonitoredTicket(t.ticketId, t.title, t.items.map((x) => x.g), t.verdict, t.odds, t.prob, legEvidence);
     if (!rec) { notify('Could not log this ticket.'); return; }
     if (picks.some((p) => p.id === rec.id)) { notify('Ticket already logged to Stats.'); return; }
     addPickRecord(rec);
@@ -307,7 +350,7 @@ export default function MonitoredGames() {
         </div>
 
         {err && <Notice tone="warn">{err}</Notice>}
-        <div className="label">Scores update automatically while games are live (free ESPN feed). Tickets settle Won only when all legs hit, or Lost as soon as one leg misses.</div>
+        <div className="label">Settled wins and losses are automatically saved to the Log tab (History &amp; Stats) and stay here under Finished until you tap Clear finished.</div>
       </div>
 
       {shownTickets.length === 0 && shownSingles.length === 0 && (
@@ -338,9 +381,14 @@ export default function MonitoredGames() {
                 {t.wonCount > 0 && t.verdict !== 'won' ? ` · ${t.wonCount} won` : ''}
               </span>
               {t.phase === 'finished' && (t.verdict === 'won' || t.verdict === 'lost' || t.verdict === 'void') && (
-                <div className="row" style={{ gap: 6, marginTop: 4 }}>
+                <div className="row" style={{ gap: 6, marginTop: 4, alignItems: 'center' }}>
                   {picks.some((p) => p.id === ticketLogIdOf(t.ticketId)) ? (
-                    <span className="badge ok" style={{ fontSize: 10, padding: '2px 7px' }}>Logged to Stats</span>
+                    <>
+                      <span className="badge ok" style={{ fontSize: 10, padding: '2px 7px' }}>In Log</span>
+                      <Link href="/log" className="label" style={{ textDecoration: 'underline', fontWeight: 600 }}>
+                        View in Log →
+                      </Link>
+                    </>
                   ) : (
                     <button
                       type="button"
@@ -452,7 +500,7 @@ export default function MonitoredGames() {
                     {out.detail}
                   </div>
                 )}
-                <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 6, alignItems: 'center' }}>
                   {phase === 'live' && (
                     <Link
                       href={monitoredLiveHref(g)}
@@ -464,7 +512,12 @@ export default function MonitoredGames() {
                   )}
                   {phase === 'finished' && out && (out.status === 'won' || out.status === 'lost' || out.status === 'void') && (
                     picks.some((p) => p.id === monitoredLogIdOf(g)) ? (
-                      <span className="badge ok" style={{ fontSize: 10, padding: '2px 7px' }}>Logged to Stats</span>
+                      <>
+                        <span className="badge ok" style={{ fontSize: 10, padding: '2px 7px' }}>In Log</span>
+                        <Link href="/log" className="label" style={{ textDecoration: 'underline', fontWeight: 600 }}>
+                          View in Log →
+                        </Link>
+                      </>
                     ) : (
                       <button
                         type="button"

@@ -72,7 +72,7 @@ export default function History({ picks }: { picks: Pick[]; onChange?: () => voi
   const rows = settled.filter((p) => {
     if (filter !== 'all' && p.result !== filter) return false;
     if (!q) return true;
-    const hay = `${p.analysis.query.home} ${p.analysis.query.away} ${betLabel(p.analysis.query)} ${p.analysis.query.raw}`.toLowerCase();
+    const hay = `${p.analysis.query.home} ${p.analysis.query.away} ${betLabel(p.analysis.query)} ${p.analysis.query.raw} ${(p.analysis.drivers ?? []).join(' ')}`.toLowerCase();
     return hay.includes(q);
   });
   const reopen = (p: Pick) => {
@@ -102,12 +102,17 @@ export default function History({ picks }: { picks: Pick[]; onChange?: () => voi
           const a = p.analysis;
           const pnl = pnlOfPick(p);
           const clv = clvOfPick(p);
+          const isTicket = a.base.method === 'monitor-ticket';
           return (
             <div key={p.id}>
               <button type="button" className="card flat" style={ROW} aria-expanded={openId === p.id} onClick={() => setOpenId(openId === p.id ? '' : p.id)}>
                 <span style={{ minWidth: 0 }}>
-                  <span style={{ display: 'block', fontWeight: 700, overflowWrap: 'anywhere' }}>{betLabel(a.query)}{p.live && <span className="badge accent" style={{ marginLeft: 8 }}>Live</span>}</span>
-                  <span className="muted" style={{ display: 'block' }}>{a.query.home} vs {a.query.away}</span>
+                  <span style={{ display: 'block', fontWeight: 700, overflowWrap: 'anywhere' }}>
+                    {isTicket ? a.query.home : betLabel(a.query)}
+                    {isTicket && <span className="badge accent" style={{ marginLeft: 8 }}>Ticket</span>}
+                    {p.live && <span className="badge accent" style={{ marginLeft: 8 }}>Live</span>}
+                  </span>
+                  <span className="muted" style={{ display: 'block' }}>{isTicket ? a.query.away : `${a.query.home} vs ${a.query.away}`}</span>
                   {p.live && <span className="label" style={{ display: 'block' }}>{`Saved at ${p.live.minute}' · ${p.live.homeGoals}-${p.live.awayGoals}`}</span>}
                 </span>
                 <span style={{ flex: 'none', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
@@ -133,12 +138,22 @@ export default function History({ picks }: { picks: Pick[]; onChange?: () => voi
                 </span>
               </button>
               {openId === p.id && (
-                <HistoryEditor
-                  pick={p}
-                  onSave={(patch) => { patchPickRecord(p.id, patch); notify('Updated odds/stake'); }}
-                  onReopen={() => reopen(p)}
-                  onDelete={() => del(p)}
-                />
+                <>
+                  {isTicket && a.drivers?.length > 0 && (
+                    <div className="stack" style={{ padding: '6px 4px 0', gap: 3 }}>
+                      <span className="label" style={{ fontWeight: 700 }}>Ticket legs</span>
+                      {a.drivers.map((d, i) => (
+                        <span key={i} className="label" style={{ overflowWrap: 'anywhere' }}>{d}</span>
+                      ))}
+                    </div>
+                  )}
+                  <HistoryEditor
+                    pick={p}
+                    onSave={(patch) => { patchPickRecord(p.id, patch); notify('Updated odds/stake'); }}
+                    onReopen={() => reopen(p)}
+                    onDelete={() => del(p)}
+                  />
+                </>
               )}
             </div>
           );

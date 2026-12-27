@@ -32,7 +32,7 @@ export type LegResult = 'added' | 'duplicate' | 'full';
 
 export interface AppState {
   analysis: Analysis | null; threshold: number; raw: string; competitionId: string; usedGapFill: boolean;
-  analyzeError: string; picks: Pick[]; slip: SlipLeg[]; monitored: MonitoredGame[];
+  analyzeError: string; picks: Pick[]; picksReady: boolean; slip: SlipLeg[]; monitored: MonitoredGame[];
   setResult: (analysis: Analysis, threshold: number, raw: string, competitionId: string) => void;
   rerun: (gap: GapFacts) => Promise<void>;
   analyzeItem: (item: MenuItem, competitionId: string) => Promise<boolean>;
@@ -97,6 +97,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [usedGapFill, setUsedGapFill] = useState(false);
   const [analyzeError, setAnalyzeError] = useState('');
   const [picks, setPicks] = useState<Pick[]>([]);
+  const [picksReady, setPicksReady] = useState(false);
   const [slip, setSlip] = useState<SlipLeg[]>([]);
   const [monitored, setMonitored] = useState<MonitoredGame[]>([]);
   const [toast, setToast] = useState<{ message: string; undo?: () => void } | null>(null);
@@ -132,10 +133,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Initial load & re-sync whenever auth state resolves or changes
   useEffect(() => {
     if (!authReady) return;
+    setPicksReady(false);
     if (uid) {
       void loadCloudPicks(uid)
         .then(setPicks)
-        .catch(() => setPicks(loadPicks()));
+        .catch(() => setPicks(loadPicks()))
+        .finally(() => setPicksReady(true));
       void loadCloudSlip(uid)
         .then((cloudSlip) => {
           if (cloudSlip !== null) {
@@ -175,6 +178,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
     } else {
       setPicks(loadPicks());
+      setPicksReady(true);
       const s = loadSlip();
       slipRef.current = s;
       setSlip(s);
@@ -405,7 +409,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }
 
   const value: AppState = {
-    analysis, threshold, raw, competitionId, usedGapFill, analyzeError, picks, slip, monitored,
+    analysis, threshold, raw, competitionId, usedGapFill, analyzeError, picks, picksReady, slip, monitored,
     setResult, rerun, analyzeItem, refreshPicks, addPickRecord, patchPickRecord, deletePickRecord,
     addMonitored, addMonitoredBatch, removeMonitored, removeMonitoredBatch, isMonitored,
     addLeg, removeLeg, clearSlip, savePickNow, addAnalysisToSlip, notify,
