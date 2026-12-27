@@ -158,7 +158,7 @@ function parseTicketLegEvidence(line: string, ticketId: string): SettledLegFact 
   };
 }
 
-function extractFacts(picks: PickRecord[]): SettledLegFact[] {
+export function extractFacts(picks: PickRecord[]): SettledLegFact[] {
   const facts: SettledLegFact[] = [];
   for (const p of picks) {
     if (p.analysis.base.method === 'monitor-ticket') {
@@ -195,8 +195,10 @@ export function analyzeLossGuard(
   picks: PickRecord[],
   monitored: MonitoredGame[] = [],
   leagueName?: (id: string) => string,
+  extraFacts?: SettledLegFact[],
 ): LossGuardReport {
-  const facts = extractFacts(picks);
+  const ownFacts = extractFacts(picks);
+  const facts = extraFacts && extraFacts.length > 0 ? [...ownFacts, ...extraFacts] : ownFacts;
   const warnings: GuardWarning[] = [];
 
   // 1. Market + Side calibration gaps

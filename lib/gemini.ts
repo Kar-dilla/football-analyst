@@ -281,9 +281,15 @@ export type LossCauseType =
   | 'tactical_tempo'
   | 'weather_pitch'
   | 'late_swing'
-  | 'model_blindspot';
+  | 'model_blindspot'
+  | 'repeatable_edge'
+  | 'lucky_variance'
+  | 'lineup_advantage'
+  | 'referee_match'
+  | 'tactical_edge';
 
 export interface LossPostMortem {
+  outcome: 'won' | 'lost';
   summary: string;
   causeType: LossCauseType;
   hiddenFactors: string[];
@@ -304,11 +310,16 @@ const VALID_CAUSES = new Set<LossCauseType>([
   'weather_pitch',
   'late_swing',
   'model_blindspot',
+  'repeatable_edge',
+  'lucky_variance',
+  'lineup_advantage',
+  'referee_match',
+  'tactical_edge',
 ]);
 
 const VALID_SCOPES = new Set<LossPostMortem['appliesTo']>(['market', 'league_market', 'team', 'general']);
 const AUDIT_TTL_MS = 7 * 24 * 3_600_000;
-const MAX_DAILY_AUDITS = 25;
+const MAX_DAILY_AUDITS = 35;
 const auditQuota = new Map<string, number>();
 
 function takeAuditQuota(): boolean {
@@ -328,14 +339,16 @@ export interface LossAuditInput {
   side: string;
   line?: number;
   label: string;
+  outcome?: 'won' | 'lost';
   modelProb?: number;
   settledAt?: string;
 }
 
 export async function investigateLossWithGemini(input: LossAuditInput): Promise<LossPostMortem> {
   const ai = getClient();
+  const outcome: 'won' | 'lost' = input.outcome === 'won' ? 'won' : 'lost';
   const dateHint = input.settledAt ? input.settledAt.slice(0, 10) : '';
-  const cacheKey = `gm:audit:${input.competitionName}:${input.home}|${input.away}:${input.market}:${input.side}:${input.line ?? ''}:${dateHint}`.toLowerCase();
+  const cacheKey = `gm:audit2:${outcome}:${input.competitionName}:${input.home}|${input.away}:${input.market}:${input.side}:${input.line ?? ''}:${dateHint}`.toLowerCase();
 
   return getOrSet<LossPostMortem>(cacheKey, AUDIT_TTL_MS, async () => {
     if (!takeAuditQuota()) {
@@ -345,23 +358,37 @@ export async function investigateLossWithGemini(input: LossAuditInput): Promise<
       ? ` (model estimated ${Math.round(input.modelProb * 100)}% chance)`
       : '';
     const whenText = dateHint ? ` Around ${dateHint}.` : '';
-    const prompt =
-      `Men's first-team football match: ${input.home} vs ${input.away} (${input.competitionName}).${whenText} ` +
-      `Lost bet: ${input.label} [${input.market} / ${input.side}${input.line !== undefined ? ` ${input.line}` : ''}]${probText}. ` +
-      `Search match reports, official stats, commentary, and post-match notes to find what actually happened in this match that caused the bet to lose — ` +
-      `including non-obvious factors such as early red cards, in-game injuries, rotated/weakened starting XIs, very low or high foul/tempo counts, ` +
-      `referee leniency/strictness, missed penalties/woodwork/big xG swings, weather/pitch issues, parked-bus tactics, or late goals. ` +
-      `Distinguish genuine repeatable patterns from normal variance. Do NOT invent events, scores, or stats. Ignore women's, youth, and reserve teams.`;
+    const prompt = outcome === 'won'
+      ? `Men's first-team football match: ${input.home} vs ${input.away} (${input.competitionName}).${whenText} ` +
+        `WON bet: ${input.label} [${input.market} / ${input.side}${input.line !== undefined ? ` ${input.line}` : ''}]${probText}. ` +
+        `Search match reports, official stats, commentary, and post-match notes to find why this bet WON — ` +
+        `including non-obvious factors such as tactical control/tempo, lineup advantage, referee card profile matching expectations, ` +
+        `set-piece/corner dominance, OR whether the win was actually lucky (late goal, red card, woodwork, missed penalty). ` +
+        `Distinguish genuine repeatable edge from lucky variance. Do NOT invent events, scores, or stats. Ignore women's, youth, and reserve teams.`
+      : `Men's first-team football match: ${input.home} vs ${input.away} (${input.competitionName}).${whenText} ` +
+        `LOST bet: ${input.label} [${input.market} / ${input.side}${input.line !== undefined ? ` ${input.line}` : ''}]${probText}. ` +
+        `Search match reports, official stats, commentary, and post-match notes to find what actually happened in this match that caused the bet to lose — ` +
+        `including non-obvious factors such as early red cards, in-game injuries, rotated/weakened starting XIs, very low or high foul/tempo counts, ` +
+        `referee leniency/strictness, missed penalties/woodwork/big xG swings, weather/pitch issues, parked-bus tactics, or late goals. ` +
+        `Distinguish genuine repeatable patterns from normal variance. Do NOT invent events, scores, or stats. Ignore women's, youth, and reserve teams.`;
 
-    const interaction = await ai.interactions.create({
-      model: LIVE_MODEL,
-      system_instruction:
-        'You are a candid football match post-mortem analyst. Return ONLY a JSON object with exact shape: ' +
+    const system = outcome === 'won'
+      ? 'You are a candid football match post-mortem analyst reviewing a WINNING bet. Return ONLY a JSON object with exact shape: ' +
+        '{"summary": string, "causeType": "repeatable_edge"|"lucky_variance"|"red_card"|"lineup_advantage"|"referee_match"|"tactical_edge"|"late_swing"|"variance", ' +
+        '"hiddenFactors": string[], "lesson": string, "appliesTo": "market"|"league_market"|"team"|"general"}. ' +
+        'Keep summary under 220 characters. hiddenFactors: 1-3 short non-obvious details from the match report (empty array if no report found). ' +
+        'lesson: ONE short actionable rule (under 155 characters) on what worked and should be reinforced (or warn honestly if the win was lucky variance). ' +
+        'Never invent stats or events.'
+      : 'You are a candid football match post-mortem analyst reviewing a LOSING bet. Return ONLY a JSON object with exact shape: ' +
         '{"summary": string, "causeType": "variance"|"red_card"|"lineup_rotation"|"injury_in_game"|"referee_lenient"|"referee_strict"|"tactical_tempo"|"weather_pitch"|"late_swing"|"model_blindspot", ' +
         '"hiddenFactors": string[], "lesson": string, "appliesTo": "market"|"league_market"|"team"|"general"}. ' +
         'Keep summary under 220 characters (factual, concise). hiddenFactors: 1-3 short non-obvious details from the match report (empty array if no report found). ' +
         'lesson: ONE short actionable rule (under 155 characters) future analyses should check before backing a similar bet (if pure variance or no report found, say so honestly). ' +
-        'Never invent stats or events.',
+        'Never invent stats or events.';
+
+    const interaction = await ai.interactions.create({
+      model: LIVE_MODEL,
+      system_instruction: system,
       input: prompt,
       tools: [{ type: 'google_search' }],
       generation_config: { thinking_level: 'low' },
@@ -395,17 +422,23 @@ export async function investigateLossWithGemini(input: LossAuditInput): Promise<
 
     const summary = typeof parsed.summary === 'string' && parsed.summary.trim().length > 0
       ? parsed.summary.replace(/\s+/g, ' ').trim().slice(0, 240)
-      : 'No detailed match report found to explain this loss beyond normal variance.';
-    const rawCause = typeof parsed.causeType === 'string' ? parsed.causeType.trim() as LossCauseType : 'variance';
-    const causeType: LossCauseType = VALID_CAUSES.has(rawCause) ? rawCause : 'variance';
+      : outcome === 'won'
+        ? 'No detailed match report found to verify whether this win was repeatable edge or variance.'
+        : 'No detailed match report found to explain this loss beyond normal variance.';
+    const defaultCause: LossCauseType = outcome === 'won' ? 'repeatable_edge' : 'variance';
+    const rawCause = typeof parsed.causeType === 'string' ? parsed.causeType.trim() as LossCauseType : defaultCause;
+    const causeType: LossCauseType = VALID_CAUSES.has(rawCause) ? rawCause : defaultCause;
     const hiddenFactors = cleanList(parsed.hiddenFactors, 160, 3, 6);
     const lesson = typeof parsed.lesson === 'string' && parsed.lesson.trim().length > 0
       ? parsed.lesson.replace(/\s+/g, ' ').trim().slice(0, 180)
-      : `Treat single ${input.market} losses like ${input.home} vs ${input.away} cautiously unless the same tactical or squad factor repeats.`;
+      : outcome === 'won'
+        ? `Track whether ${input.market} setups like ${input.home} vs ${input.away} keep winning before boosting weight.`
+        : `Treat single ${input.market} losses like ${input.home} vs ${input.away} cautiously unless the same tactical or squad factor repeats.`;
     const rawScope = typeof parsed.appliesTo === 'string' ? parsed.appliesTo.trim() as LossPostMortem['appliesTo'] : 'market';
     const appliesTo: LossPostMortem['appliesTo'] = VALID_SCOPES.has(rawScope) ? rawScope : 'market';
 
     return {
+      outcome,
       summary,
       causeType,
       hiddenFactors,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { extractLostLegsFromPicks, mergeLesson, selectRelevantLessons } from './lossLessons.ts';
+import { extractAuditableLegsFromPicks, extractLostLegsFromPicks, mergeLesson, mergeLessonLists, selectRelevantLessons } from './lossLessons.ts';
 import type { LossLesson } from './lossLessons.ts';
 import type { Pick as PickRecord } from './types.ts';
 
@@ -129,3 +129,41 @@ test('selectRelevantLessons prioritizes matching teams and league+market over un
   assert.equal(merged.length, 3);
   assert.equal(merged[0].lesson, 'Updated lesson');
 });
+
+test('extractAuditableLegsFromPicks extracts both won and lost legs, emits WIN/LOSS tags, and preserves local pause state on merge', () => {
+  const all = extractAuditableLegsFromPicks([ticketPick(), singleLostPick()]);
+  assert.equal(all.length, 3);
+  assert.equal(all.filter((x) => x.outcome === 'won').length, 1);
+  assert.equal(all.filter((x) => x.outcome === 'lost').length, 2);
+
+  const winLesson: LossLesson = {
+    id: 'w1',
+    outcome: 'won',
+    home: 'Arsenal',
+    away: 'Chelsea',
+    match: 'Arsenal vs Chelsea',
+    competitionId: 'epl',
+    market: 'goals_ou',
+    side: 'over',
+    line: 1.5,
+    label: 'Over 1.5 goals',
+    summary: 'High xG derby.',
+    causeType: 'repeatable_edge',
+    hiddenFactors: ['Both full-backs pushed high'],
+    lesson: 'Keep backing Over 1.5 goals in high-pressing EPL derbies.',
+    appliesTo: 'league_market',
+    sources: [],
+    checkedAt: '2026-12-27T11:00:00Z',
+    active: true,
+  };
+  const tags = selectRelevantLessons([winLesson], { home: 'Arsenal', away: 'Spurs', competitionId: 'epl', market: 'goals_ou' }, 5);
+  assert.equal(tags.length, 1);
+  assert.match(tags[0], /^\[WIN · goals_ou · Repeatable edge\]/);
+
+  const localPaused = { ...winLesson, active: false };
+  const merged = mergeLessonLists([localPaused], [winLesson]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].active, false);
+  assert.equal(merged[0].shared, true);
+});
+

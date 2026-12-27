@@ -21,6 +21,8 @@ import type { AllowedLines } from '@/lib/best';
 import type { SlipLeg } from '@/lib/slip';
 import type { Pick } from '@/lib/types';
 import type { MonitoredGame } from '@/lib/monitor';
+import type { LossLesson } from '@/lib/lossLessons';
+import type { SettledLegFact } from '@/lib/lossGuard';
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'kardilla302@gmail.com';
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -482,5 +484,151 @@ export async function deleteCloudMonitored(uid: string, gameIdRaw: string): Prom
     await deleteDoc(doc(db, 'users', uid, 'monitored', gameId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface SharedResultRecord extends SettledLegFact {
+  resultId: string;
+  label: string;
+  settledAt?: string;
+}
+
+export async function listSharedLessons(maxItems = 80): Promise<LossLesson[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'sharedLessons'), limit(maxItems)));
+    const out: LossLesson[] = [];
+    for (const d of snap.docs) {
+      const x = d.data();
+      if (typeof x.lesson !== 'string' || typeof x.home !== 'string' || typeof x.away !== 'string') continue;
+      out.push({
+        id: String(x.lessonId ?? d.id),
+        outcome: x.outcome === 'won' ? 'won' : 'lost',
+        home: String(x.home),
+        away: String(x.away),
+        match: String(x.match ?? `${x.home} vs ${x.away}`),
+        competitionId: String(x.competitionId ?? 'unknown'),
+        market: String(x.market ?? ''),
+        side: String(x.side ?? ''),
+        ...(typeof x.line === 'number' ? { line: x.line } : {}),
+        label: String(x.label ?? ''),
+        summary: String(x.summary ?? ''),
+        causeType: String(x.causeType ?? 'variance') as LossLesson['causeType'],
+        hiddenFactors: Array.isArray(x.hiddenFactors) ? x.hiddenFactors.filter((v): v is string => typeof v === 'string').slice(0, 4) : [],
+        lesson: String(x.lesson),
+        appliesTo: (x.appliesTo === 'market' || x.appliesTo === 'league_market' || x.appliesTo === 'team' || x.appliesTo === 'general') ? x.appliesTo : 'market',
+        sources: Array.isArray(x.sources) ? x.sources.filter((v): v is string => typeof v === 'string').slice(0, 3) : [],
+        checkedAt: String(x.checkedAt ?? ''),
+        active: true,
+        shared: true,
+      });
+    }
+    return out.sort((a, b) => (b.checkedAt ?? '').localeCompare(a.checkedAt ?? ''));
+  } catch {
+    return [];
+  }
+}
+
+export async function publishSharedLesson(uid: string, lesson: LossLesson): Promise<boolean> {
+  const lessonId = sanitizeId(lesson.id);
+  const payload: Record<string, unknown> = {
+    lessonId,
+    ownerId: uid,
+    outcome: lesson.outcome === 'won' ? 'won' : 'lost',
+    home: String(lesson.home).slice(0, 100),
+    away: String(lesson.away).slice(0, 100),
+    match: String(lesson.match).slice(0, 210),
+    competitionId: String(lesson.competitionId || 'unknown').slice(0, 64),
+    market: String(lesson.market).slice(0, 40),
+    side: String(lesson.side).slice(0, 20),
+    label: String(lesson.label).slice(0, 200),
+    summary: String(lesson.summary).slice(0, 260),
+    causeType: String(lesson.causeType).slice(0, 40),
+    hiddenFactors: lesson.hiddenFactors.map((s) => String(s).slice(0, 160)).slice(0, 4),
+    lesson: String(lesson.lesson).slice(0, 200),
+    appliesTo: lesson.appliesTo,
+    sources: lesson.sources.filter((u) => /^https?:\/\//i.test(u)).slice(0, 3),
+    checkedAt: String(lesson.checkedAt || new Date().toISOString()).slice(0, 40),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  const line = clampNum(lesson.line, -50, 50);
+  if (line !== undefined) payload.line = line;
+  try {
+    await setDoc(doc(db, 'sharedLessons', lessonId), payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function listSharedResults(maxItems = 400): Promise<SharedResultRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'sharedResults'), limit(maxItems)));
+    const out: SharedResultRecord[] = [];
+    for (const d of snap.docs) {
+      const x = d.data();
+      const prob = typeof x.probability === 'number' ? x.probability : NaN;
+      if (!Number.isFinite(prob) || prob <= 0 || prob >= 1) continue;
+      if (x.outcome !== 'won' && x.outcome !== 'lost') continue;
+      out.push({
+        resultId: String(x.resultId ?? d.id),
+        matchKey: String(x.matchKey ?? ''),
+        matchLabel: String(x.matchLabel ?? ''),
+        competitionId: String(x.competitionId ?? 'unknown'),
+        market: String(x.market ?? ''),
+        side: String(x.side ?? ''),
+        ...(typeof x.line === 'number' ? { line: x.line } : {}),
+        probability: prob,
+        result: x.outcome,
+        source: 'ticket',
+        label: String(x.label ?? ''),
+        ...(typeof x.settledAt === 'string' && x.settledAt ? { settledAt: x.settledAt } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function publishSharedResult(
+  uid: string,
+  item: {
+    outcome: 'won' | 'lost';
+    competitionId: string;
+    market: string;
+    side: string;
+    line?: number;
+    probability: number;
+    matchKey: string;
+    matchLabel: string;
+    label: string;
+    settledAt?: string;
+  },
+): Promise<boolean> {
+  if (!Number.isFinite(item.probability) || item.probability <= 0 || item.probability >= 1) return false;
+  const lineKey = item.line !== undefined ? String(item.line).replace('.', 'p') : 'x';
+  const resultId = sanitizeId(`sr-${uid.slice(0, 12)}-${item.matchKey}-${item.market}-${item.side}-${lineKey}`);
+  const payload: Record<string, unknown> = {
+    resultId,
+    ownerId: uid,
+    outcome: item.outcome,
+    competitionId: String(item.competitionId || 'unknown').slice(0, 64),
+    market: String(item.market).slice(0, 40),
+    side: String(item.side).slice(0, 20),
+    probability: item.probability,
+    matchKey: String(item.matchKey).slice(0, 210),
+    matchLabel: String(item.matchLabel).slice(0, 210),
+    label: String(item.label).slice(0, 200),
+    createdAt: serverTimestamp(),
+  };
+  const line = clampNum(item.line, -50, 50);
+  if (line !== undefined) payload.line = line;
+  if (item.settledAt) payload.settledAt = String(item.settledAt).slice(0, 40);
+  try {
+    await setDoc(doc(db, 'sharedResults', resultId), payload);
+    return true;
+  } catch {
+    return false;
   }
 }

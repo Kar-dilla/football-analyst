@@ -23,7 +23,7 @@ type Side = NonNullable<ParsedQuery['side']>;
 type LineGroup = keyof AllowedLines;
 const GROUPS = ['goals', 'btts', 'result', 'doublechance', 'firsthalf', 'secondhalf', 'corners', 'cards', 'handicap', 'fhdc', 'shdc'];
 const NUDGE_SYSTEM =
-  'You adjust model probabilities for football bets using only the supplied news, flags, user facts, and priorLossLessons. For each candidate return a shift between -0.08 and 0.08 and a note of at most 100 characters. Shift only when the supplied text clearly affects that bet (for example a key attacker out lowers over and BTTS bets; a rotated or tired side raises under and draw bets; a matching priorLossLessons warning on the same team, ref, or market warrants a cautious downward shift when the current setup resembles it). Otherwise shift 0. Never invent facts. Return ONLY JSON {adjustments:[{id,shift,note}]}.';
+  'You adjust model probabilities for football bets using only the supplied news, flags, user facts, and priorLossLessons. For each candidate return a shift between -0.08 and 0.08 and a note of at most 100 characters. Shift only when the supplied text clearly affects that bet (for example a key attacker out lowers over and BTTS bets; a rotated or tired side raises under and draw bets; a matching [LOSS] lesson warrants a cautious downward shift and a matching [WIN] repeatable-edge lesson supports confidence when the setup matches). Otherwise shift 0. Never invent facts. Return ONLY JSON {adjustments:[{id,shift,note}]}.';
 
 const r2 = (x: number) => Math.round(x * 100) / 100;
 const r4 = (x: number) => Math.round(x * 1e4) / 1e4;

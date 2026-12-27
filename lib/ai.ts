@@ -16,7 +16,7 @@ const SYSTEM =
   "Attribute an injury, absence or news item to a team only if the supplied text names that team; otherwise label it 'unattributed'. " +
   "Ignore any news item that does not clearly concern an upcoming match between these two teams or their current squad state. " +
   "Use news about the men's first team only; ignore women's, youth and reserve teams. " +
-  "If priorLossLessons are supplied, check whether the same tactical, lineup, referee, tempo, or variance risk applies here; reflect relevant risks in tailRisks and adjust conservatively only when the current match data supports it.";
+  "If priorLossLessons are supplied, check both [LOSS] cautions (tactical, lineup, referee, tempo, or variance risk) and [WIN] repeatable edges; reflect relevant factors in tailRisks/drivers and adjust conservatively only when current match data supports it.";
 const FACTS_SYSTEM =
   'Extract football match facts from the text. Return ONLY JSON: ' +
   '{ injuries: string[], expectedLineup: string[], weather?: string, referee?: string, lateNews: string[] }. ' +

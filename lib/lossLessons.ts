@@ -2,10 +2,11 @@ import type { Pick as PickRecord } from '@/lib/types';
 import type { LossCauseType, LossPostMortem } from '@/lib/gemini';
 
 export const LOSS_LESSONS_KEY = 'fa_loss_lessons_v1';
-const MAX_LESSONS = 40;
+const MAX_LESSONS = 80;
 
 export interface LostLegCandidate {
   id: string;
+  outcome: 'won' | 'lost';
   home: string;
   away: string;
   match: string;
@@ -20,6 +21,7 @@ export interface LostLegCandidate {
 
 export interface LossLesson {
   id: string;
+  outcome?: 'won' | 'lost'; // undefined on legacy lessons treated as 'lost'
   home: string;
   away: string;
   match: string;
@@ -36,6 +38,7 @@ export interface LossLesson {
   sources: string[];
   checkedAt: string;
   active: boolean;
+  shared?: boolean;
 }
 
 export const CAUSE_LABELS: Record<LossCauseType, string> = {
@@ -49,20 +52,30 @@ export const CAUSE_LABELS: Record<LossCauseType, string> = {
   weather_pitch: 'Weather / pitch',
   late_swing: 'Late swing',
   model_blindspot: 'Model blind spot',
+  repeatable_edge: 'Repeatable edge',
+  lucky_variance: 'Lucky win',
+  lineup_advantage: 'Lineup edge',
+  referee_match: 'Ref match',
+  tactical_edge: 'Tactical edge',
 };
 
 function safeId(parts: Array<string | number | undefined>): string {
   return parts
     .map((p) => String(p ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, ''))
     .filter(Boolean)
-    .join(':')
+    .join('_')
     .slice(0, 120);
+}
+
+export function lessonKeyOf(c: Pick<LostLegCandidate, 'home' | 'away' | 'market' | 'side' | 'line' | 'outcome'>): string {
+  const pair = [normTeam(c.home), normTeam(c.away)].sort().join('_');
+  return safeId(['ml', pair, c.market, c.side, c.line !== undefined ? String(c.line).replace('.', 'p') : 'x', c.outcome]);
 }
 
 const normTeam = (s: string) =>
   s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
-export function extractLostLegsFromPicks(picks: PickRecord[]): LostLegCandidate[] {
+export function extractAuditableLegsFromPicks(picks: PickRecord[]): LostLegCandidate[] {
   const out: LostLegCandidate[] = [];
   const seen = new Set<string>();
   const push = (item: LostLegCandidate) => {
@@ -75,15 +88,17 @@ export function extractLostLegsFromPicks(picks: PickRecord[]): LostLegCandidate[
     if (p.analysis.base.method === 'monitor-ticket') {
       const ev = p.analysis.evidence ?? [];
       for (const line of ev) {
-        if (!line.startsWith('LEG|lost|')) continue;
+        if (!line.startsWith('LEG|lost|') && !line.startsWith('LEG|won|')) continue;
         const parts = line.split('|');
         if (parts.length < 10) continue;
-        const [, , compId, market, side, rawLine, rawProb, home, away, ...rest] = parts;
+        const [, status, compId, market, side, rawLine, rawProb, home, away, ...rest] = parts;
+        const outcome: 'won' | 'lost' = status === 'won' ? 'won' : 'lost';
         const label = rest.join('|').trim() || `${market} ${side}`;
         const prob = Number(rawProb);
         const lineNum = rawLine === '' ? undefined : Number(rawLine);
         push({
-          id: safeId([p.id, home, away, market, side, rawLine]),
+          id: lessonKeyOf({ home, away, market, side, line: lineNum, outcome }),
+          outcome,
           home,
           away,
           match: `${home} vs ${away}`,
@@ -99,11 +114,13 @@ export function extractLostLegsFromPicks(picks: PickRecord[]): LostLegCandidate[
       continue;
     }
 
-    if (p.result !== 'lost') continue;
+    if (p.result !== 'lost' && p.result !== 'won') continue;
+    const outcome: 'won' | 'lost' = p.result;
     const q = p.analysis.query;
     if (!q.home || !q.away || !q.market || !q.side) continue;
     push({
-      id: safeId([p.id, q.home, q.away, q.market, q.side, q.line]),
+      id: lessonKeyOf({ home: q.home, away: q.away, market: q.market, side: q.side, line: q.line, outcome }),
+      outcome,
       home: q.home,
       away: q.away,
       match: `${q.home} vs ${q.away}`,
@@ -121,10 +138,14 @@ export function extractLostLegsFromPicks(picks: PickRecord[]): LostLegCandidate[
   return out;
 }
 
+export function extractLostLegsFromPicks(picks: PickRecord[]): LostLegCandidate[] {
+  return extractAuditableLegsFromPicks(picks).filter((x) => x.outcome === 'lost');
+}
+
 export function selectRelevantLessons(
   lessons: LossLesson[],
   target: { home?: string; away?: string; competitionId?: string; market?: string; markets?: string[] },
-  max = 5,
+  max = 6,
 ): string[] {
   const active = lessons.filter((l) => l.active && l.lesson.trim() !== '');
   if (active.length === 0) return [];
@@ -150,10 +171,11 @@ export function selectRelevantLessons(
     else if (leagueMatch) score += 1;
 
     if (score === 0) continue;
-    if (l.causeType !== 'variance') score += 1;
+    if (l.causeType !== 'variance' && l.causeType !== 'lucky_variance') score += 1;
 
-    const factorHint = l.hiddenFactors[0] ? ` (${l.hiddenFactors[0].slice(0, 80)})` : '';
-    const text = `[${l.market} · ${CAUSE_LABELS[l.causeType] ?? l.causeType}] ${l.lesson}${factorHint}`.slice(0, 210);
+    const tag = l.outcome === 'won' ? 'WIN' : 'LOSS';
+    const factorHint = l.hiddenFactors[0] ? ` (${l.hiddenFactors[0].slice(0, 70)})` : '';
+    const text = `[${tag} · ${l.market} · ${CAUSE_LABELS[l.causeType] ?? l.causeType}] ${l.lesson}${factorHint}`.slice(0, 210);
     scored.push({ score, checkedAt: l.checkedAt, text });
   }
 
@@ -181,6 +203,19 @@ function groupForMarket(market: string): string {
 export function mergeLesson(existing: LossLesson[], incoming: LossLesson): LossLesson[] {
   const rest = existing.filter((x) => x.id !== incoming.id);
   return [incoming, ...rest].slice(0, MAX_LESSONS);
+}
+
+export function mergeLessonLists(local: LossLesson[], remote: LossLesson[]): LossLesson[] {
+  const map = new Map<string, LossLesson>();
+  for (const r of remote) map.set(r.id, { ...r, active: true, shared: true });
+  for (const l of local) {
+    const prev = map.get(l.id);
+    // Local paused state wins for the same lesson id on this device.
+    map.set(l.id, prev ? { ...prev, ...l, active: l.active, shared: prev.shared || l.shared } : l);
+  }
+  return Array.from(map.values())
+    .sort((a, b) => (b.checkedAt ?? '').localeCompare(a.checkedAt ?? ''))
+    .slice(0, MAX_LESSONS);
 }
 
 export function loadLossLessons(): LossLesson[] {

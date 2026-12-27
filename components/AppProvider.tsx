@@ -10,14 +10,21 @@ import { apiFetch } from '@/lib/apiFetch';
 import {
   deleteCloudMonitored,
   deleteCloudPick,
+  listSharedLessons,
+  listSharedResults,
   loadCloudMonitored,
   loadCloudPicks,
   loadCloudSlip,
+  publishSharedLesson,
+  publishSharedResult,
   saveCloudMonitored,
   saveCloudPick,
   saveCloudSlip,
   updateCloudPick,
 } from '@/lib/cloudStore';
+import type { SharedResultRecord } from '@/lib/cloudStore';
+import { loadLossLessons, mergeLessonLists, saveLossLessons } from '@/lib/lossLessons';
+import type { LossLesson } from '@/lib/lossLessons';
 import { loadMonitored, MAX_MONITORED, saveMonitored } from '@/lib/monitor';
 import type { MonitoredGame } from '@/lib/monitor';
 import type { MenuItem } from '@/lib/best';
@@ -33,6 +40,10 @@ export type LegResult = 'added' | 'duplicate' | 'full';
 export interface AppState {
   analysis: Analysis | null; threshold: number; raw: string; competitionId: string; usedGapFill: boolean;
   analyzeError: string; picks: Pick[]; picksReady: boolean; slip: SlipLeg[]; monitored: MonitoredGame[];
+  sharedLessons: LossLesson[];
+  sharedResults: SharedResultRecord[];
+  publishLessonToShared: (lesson: LossLesson) => Promise<void>;
+  publishOutcomeToShared: (item: Parameters<typeof publishSharedResult>[1]) => Promise<void>;
   setResult: (analysis: Analysis, threshold: number, raw: string, competitionId: string) => void;
   rerun: (gap: GapFacts) => Promise<void>;
   analyzeItem: (item: MenuItem, competitionId: string) => Promise<boolean>;
@@ -100,6 +111,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [picksReady, setPicksReady] = useState(false);
   const [slip, setSlip] = useState<SlipLeg[]>([]);
   const [monitored, setMonitored] = useState<MonitoredGame[]>([]);
+  const [sharedLessons, setSharedLessons] = useState<LossLesson[]>([]);
+  const [sharedResults, setSharedResults] = useState<SharedResultRecord[]>([]);
   const [toast, setToast] = useState<{ message: string; undo?: () => void } | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [analysisSession, setAnalysisSession] = useState(0);
@@ -187,6 +200,57 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setMonitored(m);
     }
   }, [authReady, uid]);
+
+  useEffect(() => {
+    void listSharedLessons(80).then((remote) => {
+      if (remote.length === 0) return;
+      setSharedLessons(remote);
+      const merged = mergeLessonLists(loadLossLessons(), remote);
+      saveLossLessons(merged);
+    });
+    void listSharedResults(400).then((remote) => {
+      if (remote.length > 0) setSharedResults(remote);
+    });
+  }, []);
+
+  const publishLessonToShared = useCallback(async (lesson: LossLesson) => {
+    if (!uid || !user?.emailVerified) return;
+    const ok = await publishSharedLesson(uid, lesson);
+    if (ok) {
+      setSharedLessons((prev) => [{ ...lesson, shared: true }, ...prev.filter((x) => x.id !== lesson.id)].slice(0, 80));
+    }
+  }, [uid, user?.emailVerified]);
+
+  const publishOutcomeToShared = useCallback(async (item: Parameters<typeof publishSharedResult>[1]) => {
+    if (!uid || !user?.emailVerified) return;
+    const ok = await publishSharedResult(uid, item);
+    if (ok) {
+      setSharedResults((prev) => {
+        const lineKey = item.line !== undefined ? String(item.line).replace('.', 'p') : 'x';
+        const key = `${item.matchKey}|${item.market}|${item.side}|${lineKey}`;
+        if (prev.some((x) => `${x.matchKey}|${x.market}|${x.side}|${x.line !== undefined ? String(x.line).replace('.', 'p') : 'x'}` === key)) {
+          return prev;
+        }
+        return [
+          {
+            resultId: `local-${key}`,
+            matchKey: item.matchKey,
+            matchLabel: item.matchLabel,
+            competitionId: item.competitionId,
+            market: item.market,
+            side: item.side,
+            ...(item.line !== undefined ? { line: item.line } : {}),
+            probability: item.probability,
+            result: item.outcome,
+            source: 'ticket' as const,
+            label: item.label,
+            ...(item.settledAt ? { settledAt: item.settledAt } : {}),
+          },
+          ...prev,
+        ].slice(0, 400);
+      });
+    }
+  }, [uid, user?.emailVerified]);
 
   useEffect(() => () => {
     if (timer.current) clearTimeout(timer.current);
@@ -410,6 +474,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value: AppState = {
     analysis, threshold, raw, competitionId, usedGapFill, analyzeError, picks, picksReady, slip, monitored,
+    sharedLessons, sharedResults, publishLessonToShared, publishOutcomeToShared,
     setResult, rerun, analyzeItem, refreshPicks, addPickRecord, patchPickRecord, deletePickRecord,
     addMonitored, addMonitoredBatch, removeMonitored, removeMonitoredBatch, isMonitored,
     addLeg, removeLeg, clearSlip, savePickNow, addAnalysisToSlip, notify,

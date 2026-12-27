@@ -6,7 +6,7 @@ import { useApp } from '@/components/AppProvider';
 import { apiFetch } from '@/lib/apiFetch';
 import { monitoredLiveHref, monitoredLogIdOf, monitoredToResultLeg, pickFromMonitored, pickFromMonitoredTicket, ticketLogIdOf } from '@/lib/monitor';
 import type { MonitoredGame } from '@/lib/monitor';
-import { formatTicketLegEvidence } from '@/lib/lossGuard';
+import { formatTicketLegEvidence, matchKeyOf } from '@/lib/lossGuard';
 import { resultKey } from '@/lib/settleLeg';
 import type { LegOutcome } from '@/lib/settleLeg';
 import { IconClose } from '@/components/icons';
@@ -120,7 +120,7 @@ function summarizeTicket(ticketId: string, items: EnrichedItem[]): TicketGroup {
 }
 
 export default function MonitoredGames() {
-  const { monitored, removeMonitored, removeMonitoredBatch, picks, picksReady, addPickRecord, notify } = useApp();
+  const { monitored, removeMonitored, removeMonitoredBatch, picks, picksReady, addPickRecord, publishOutcomeToShared, notify } = useApp();
   const [results, setResults] = useState<Record<string, LegOutcome>>({});
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -208,6 +208,22 @@ export default function MonitoredGames() {
       autoLoggedRef.current.add(logId);
       existingIds.add(logId);
       addPickRecord(rec);
+      for (const x of t.items) {
+        if (!x.out || (x.out.status !== 'won' && x.out.status !== 'lost')) continue;
+        if (!x.g.market || !x.g.side || !x.g.home || !x.g.away) continue;
+        void publishOutcomeToShared({
+          outcome: x.out.status,
+          competitionId: x.g.competitionId || 'unknown',
+          market: x.g.market,
+          side: x.g.side,
+          ...(typeof x.g.line === 'number' && Number.isFinite(x.g.line) ? { line: x.g.line } : {}),
+          probability: x.g.probability,
+          matchKey: matchKeyOf(x.g.home, x.g.away),
+          matchLabel: `${x.g.home} vs ${x.g.away}`,
+          label: x.g.label,
+          settledAt: rec.settledAt ?? new Date().toISOString(),
+        });
+      }
       newlyLogged++;
     }
 
@@ -221,13 +237,27 @@ export default function MonitoredGames() {
       autoLoggedRef.current.add(logId);
       existingIds.add(logId);
       addPickRecord(rec);
+      if ((s.out.status === 'won' || s.out.status === 'lost') && s.g.market && s.g.side && s.g.home && s.g.away) {
+        void publishOutcomeToShared({
+          outcome: s.out.status,
+          competitionId: s.g.competitionId || 'unknown',
+          market: s.g.market,
+          side: s.g.side,
+          ...(typeof s.g.line === 'number' && Number.isFinite(s.g.line) ? { line: s.g.line } : {}),
+          probability: s.g.probability,
+          matchKey: matchKeyOf(s.g.home, s.g.away),
+          matchLabel: `${s.g.home} vs ${s.g.away}`,
+          label: s.g.label,
+          settledAt: rec.settledAt ?? new Date().toISOString(),
+        });
+      }
       newlyLogged++;
     }
 
     if (newlyLogged > 0) {
       notify(`Auto-logged ${newlyLogged} settled ${newlyLogged === 1 ? 'result' : 'results'} to Log`);
     }
-  }, [picksReady, monitored.length, tickets, singles, picks, addPickRecord, notify]);
+  }, [picksReady, monitored.length, tickets, singles, picks, addPickRecord, publishOutcomeToShared, notify]);
 
   if (monitored.length === 0) {
     return (

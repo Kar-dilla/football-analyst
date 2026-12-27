@@ -154,10 +154,86 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidSharedLesson(data, lessonId) {
+      return data.keys().hasAll(['lessonId', 'ownerId', 'outcome', 'home', 'away', 'match', 'competitionId', 'market', 'side', 'label', 'summary', 'causeType', 'hiddenFactors', 'lesson', 'appliesTo', 'sources', 'checkedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['lessonId', 'ownerId', 'outcome', 'home', 'away', 'match', 'competitionId', 'market', 'side', 'line', 'label', 'summary', 'causeType', 'hiddenFactors', 'lesson', 'appliesTo', 'sources', 'checkedAt', 'createdAt', 'updatedAt'])
+        && data.lessonId is string && data.lessonId == lessonId && isValidId(data.lessonId)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.outcome is string && data.outcome in ['won', 'lost']
+        && data.home is string && data.home.size() >= 1 && data.home.size() <= 100
+        && data.away is string && data.away.size() >= 1 && data.away.size() <= 100
+        && data.match is string && data.match.size() >= 1 && data.match.size() <= 210
+        && data.competitionId is string && data.competitionId.size() >= 1 && data.competitionId.size() <= 64
+        && data.market is string && data.market.size() >= 1 && data.market.size() <= 40
+        && data.side is string && data.side.size() >= 1 && data.side.size() <= 20
+        && isOptionalNumber(data, 'line', -50, 50)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 200
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 260
+        && data.causeType is string && data.causeType.size() >= 1 && data.causeType.size() <= 40
+        && data.hiddenFactors is list && data.hiddenFactors.size() <= 4
+        && data.lesson is string && data.lesson.size() >= 1 && data.lesson.size() <= 200
+        && data.appliesTo is string && data.appliesTo in ['market', 'league_market', 'team', 'general']
+        && data.sources is list && data.sources.size() <= 3
+        && data.checkedAt is string && data.checkedAt.size() <= 40
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedResult(data, resultId) {
+      return data.keys().hasAll(['resultId', 'ownerId', 'outcome', 'competitionId', 'market', 'side', 'probability', 'matchKey', 'matchLabel', 'label', 'createdAt'])
+        && data.keys().hasOnly(['resultId', 'ownerId', 'outcome', 'competitionId', 'market', 'side', 'line', 'probability', 'matchKey', 'matchLabel', 'label', 'settledAt', 'createdAt'])
+        && data.resultId is string && data.resultId == resultId && isValidId(data.resultId)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.outcome is string && data.outcome in ['won', 'lost']
+        && data.competitionId is string && data.competitionId.size() >= 1 && data.competitionId.size() <= 64
+        && data.market is string && data.market.size() >= 1 && data.market.size() <= 40
+        && data.side is string && data.side.size() >= 1 && data.side.size() <= 20
+        && isOptionalNumber(data, 'line', -50, 50)
+        && data.probability is number && data.probability > 0 && data.probability < 1
+        && data.matchKey is string && data.matchKey.size() >= 1 && data.matchKey.size() <= 210
+        && data.matchLabel is string && data.matchLabel.size() >= 1 && data.matchLabel.size() <= 210
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 200
+        && isOptionalString(data, 'settledAt', 40)
+        && data.createdAt is timestamp;
+    }
+
     // ---- /admins/{adminId} ----
     match /admins/{adminId} {
       allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
       allow list, create, update, delete: if false;
+    }
+
+    // ---- /sharedLessons/{lessonId} (Public non-PII collective AI win/loss memory) ----
+    match /sharedLessons/{lessonId} {
+      allow get, list: if true;
+      allow create: if isVerified()
+        && isValidId(lessonId)
+        && isValidSharedLesson(incoming(), lessonId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(lessonId)
+        && isValidSharedLesson(incoming(), lessonId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().lessonId == existing().lessonId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isOwner(existing().ownerId) || isAdmin())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'causeType', 'hiddenFactors', 'lesson', 'appliesTo', 'sources', 'checkedAt', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(lessonId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // ---- /sharedResults/{resultId} (Public anonymous settled leg outcomes) ----
+    match /sharedResults/{resultId} {
+      allow get, list: if true;
+      allow create: if isVerified()
+        && isValidId(resultId)
+        && isValidSharedResult(incoming(), resultId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(resultId) && (isOwner(existing().ownerId) || isAdmin());
     }
 
     // ---- /users/{userId} (Contains PII: email) ----

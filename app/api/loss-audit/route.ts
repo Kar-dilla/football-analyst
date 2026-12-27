@@ -26,6 +26,7 @@ export async function POST(req: Request): Promise<Response> {
   const market = str(b.market, 40);
   const side = str(b.side, 20);
   const label = str(b.label, 140) || `${market} ${side}`;
+  const outcome: 'won' | 'lost' = b.outcome === 'won' ? 'won' : 'lost';
   const line = typeof b.line === 'number' && Number.isFinite(b.line) ? b.line : undefined;
   const modelProb = typeof b.modelProb === 'number' && Number.isFinite(b.modelProb) && b.modelProb > 0 && b.modelProb < 1
     ? b.modelProb
@@ -33,7 +34,7 @@ export async function POST(req: Request): Promise<Response> {
   const settledAt = str(b.settledAt, 40) || undefined;
 
   if (!home || !away || !market || !side) {
-    return json({ error: 'Missing match or market details for loss audit.' }, 400);
+    return json({ error: 'Missing match or market details for match audit.' }, 400);
   }
 
   try {
@@ -45,6 +46,7 @@ export async function POST(req: Request): Promise<Response> {
       side,
       line,
       label,
+      outcome,
       modelProb,
       settledAt,
     });

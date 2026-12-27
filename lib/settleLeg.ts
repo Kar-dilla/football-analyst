@@ -43,7 +43,62 @@ function gradeOutcome(h: number, a: number, side: string | undefined): 'won' | '
 function inferSpec(leg: DailyLeg): { market?: string; side?: string; line?: number } {
   if (leg.market && leg.side) return { market: leg.market, side: leg.side, line: leg.line };
   const s = (leg.label || '').trim();
+  const lo = s.toLowerCase();
+  const home = (leg.home || '').trim().toLowerCase();
+  const away = (leg.away || '').trim().toLowerCase();
+
   if (/^draw$/i.test(s)) return { market: '1x2', side: 'X' };
+  const winM = /^(.+?)\s+to\s+win$/i.exec(s);
+  if (winM) {
+    const t = winM[1].trim().toLowerCase();
+    if (home && t === home) return { market: '1x2', side: '1' };
+    if (away && t === away) return { market: '1x2', side: '2' };
+  }
+
+  // Half double chance: "Racing Genk or draw (1st half)" / "Lommel SK or draw (2nd half)"
+  const hDc = /^(.+?)\s+or\s+draw\s*\((1st|2nd)\s+half\)$/i.exec(s);
+  if (hDc) {
+    const t = hDc[1].trim().toLowerCase();
+    const market = hDc[2].toLowerCase() === '1st' ? 'fh_double_chance' : 'sh_double_chance';
+    if (home && (t === home || home.includes(t) || t.includes(home))) return { market, side: '1X' };
+    if (away && (t === away || away.includes(t) || t.includes(away))) return { market, side: 'X2' };
+  }
+  const hDcRev = /^draw\s+or\s+(.+?)\s*\((1st|2nd)\s+half\)$/i.exec(s);
+  if (hDcRev) {
+    const t = hDcRev[1].trim().toLowerCase();
+    const market = hDcRev[2].toLowerCase() === '1st' ? 'fh_double_chance' : 'sh_double_chance';
+    if (home && (t === home || home.includes(t) || t.includes(home))) return { market, side: '1X' };
+    if (away && (t === away || away.includes(t) || t.includes(away))) return { market, side: 'X2' };
+  }
+
+  // Full-match double chance: "Home or draw", "Draw or Away", "Home or Away (no draw)"
+  const dcOrDraw = /^(.+?)\s+or\s+draw$/i.exec(s);
+  if (dcOrDraw) {
+    const t = dcOrDraw[1].trim().toLowerCase();
+    if (home && (t === home || home.includes(t) || t.includes(home))) return { market: 'double_chance', side: '1X' };
+    if (away && (t === away || away.includes(t) || t.includes(away))) return { market: 'double_chance', side: 'X2' };
+  }
+  const dcDrawOr = /^draw\s+or\s+(.+)$/i.exec(s);
+  if (dcDrawOr) {
+    const t = dcDrawOr[1].trim().toLowerCase();
+    if (home && (t === home || home.includes(t) || t.includes(home))) return { market: 'double_chance', side: '1X' };
+    if (away && (t === away || away.includes(t) || t.includes(away))) return { market: 'double_chance', side: 'X2' };
+  }
+  if (/\bno\s+draw\b/i.test(lo) || (home && away && lo === `${home} or ${away}`)) {
+    return { market: 'double_chance', side: '12' };
+  }
+
+  // Handicap: "Arsenal -1.5" / "Chelsea +1.5" (app stores HOME team's line; away side negates line)
+  const hcap = /^(.+?)\s+([+-]\d+(?:\.\d+)?)$/.exec(s);
+  if (hcap) {
+    const t = hcap[1].trim().toLowerCase();
+    const val = Number(hcap[2]);
+    if (Number.isFinite(val)) {
+      if (home && (t === home || home.includes(t) || t.includes(home))) return { market: 'handicap', side: '1', line: val };
+      if (away && (t === away || away.includes(t) || t.includes(away))) return { market: 'handicap', side: '2', line: -val };
+    }
+  }
+
   const btts = /^both teams to score:\s*(yes|no)$/i.exec(s);
   if (btts) return { market: 'btts', side: btts[1].toLowerCase() };
   const halfOu = /^(1st|2nd)\s+half\s+(over|under)\s+(\d+(?:\.\d+)?)\s+goals?$/i.exec(s);
@@ -60,6 +115,30 @@ function inferSpec(leg: DailyLeg): { market?: string; side?: string; line?: numb
     const market = unit.startsWith('corner') ? 'corners_ou' : unit.startsWith('card') ? 'cards_ou' : 'goals_ou';
     return { market, side: ou[1].toLowerCase(), line: Number(ou[2]) };
   }
+
+  // Team props: "Home 1st half over 0.5 goals", "Home over 1.5 goals", "Home over 3.5 corners", "Home over 1.5 yellow cards"
+  const teamHalfOu = /^(.+?)\s+(1st|2nd)\s+half\s+(over|under)\s+(\d+(?:\.\d+)?)\s+goals?$/i.exec(s);
+  if (teamHalfOu) {
+    const t = teamHalfOu[1].trim().toLowerCase();
+    const isH = home && (t === home || home.includes(t) || t.includes(home));
+    const isA = away && (t === away || away.includes(t) || t.includes(away));
+    if (isH || isA) {
+      const half = teamHalfOu[2].toLowerCase() === '1st' ? 'fh' : 'sh';
+      return { market: `${isH ? 'home' : 'away'}_${half}_goals_ou`, side: teamHalfOu[3].toLowerCase(), line: Number(teamHalfOu[4]) };
+    }
+  }
+  const teamOu = /^(.+?)\s+(over|under)\s+(\d+(?:\.\d+)?)\s+(goals?|corners?|yellows?|yellow cards?)$/i.exec(s);
+  if (teamOu) {
+    const t = teamOu[1].trim().toLowerCase();
+    const isH = home && (t === home || home.includes(t) || t.includes(home));
+    const isA = away && (t === away || away.includes(t) || t.includes(away));
+    if (isH || isA) {
+      const unit = teamOu[4].toLowerCase();
+      const suffix = unit.startsWith('corner') ? 'corners_ou' : unit.startsWith('yellow') ? 'yellows_ou' : 'goals_ou';
+      return { market: `${isH ? 'home' : 'away'}_${suffix}`, side: teamOu[2].toLowerCase(), line: Number(teamOu[3]) };
+    }
+  }
+
   return { market: leg.market, side: leg.side, line: leg.line };
 }
 
@@ -136,6 +215,13 @@ export function gradeLeg(leg: DailyLeg, match: ScoreboardResult): LegOutcome {
         const fhTotal = match.htHome + match.htAway;
         verdict = gradeOverUnder(fhTotal, side, line);
         detail = `${htStr} · ${ft}`;
+      } else if (totalGoals === 0) {
+        verdict = gradeOverUnder(0, side, line);
+        detail = `HT 0-0 · ${ft}`;
+      } else if (typeof line === 'number' && Number.isFinite(line)) {
+        if (side === 'over' && totalGoals <= line) { verdict = 'lost'; detail = `${ft} (max ${totalGoals} 1H goals)`; }
+        else if (side === 'under' && totalGoals < line) { verdict = 'won'; detail = `${ft} (max ${totalGoals} 1H goals)`; }
+        else detail = `${ft} · no HT score`;
       }
       break;
     }
@@ -144,6 +230,13 @@ export function gradeLeg(leg: DailyLeg, match: ScoreboardResult): LegOutcome {
         const shTotal = shHome + shAway;
         verdict = gradeOverUnder(shTotal, side, line);
         detail = `${shStr} · ${ft}`;
+      } else if (totalGoals === 0) {
+        verdict = gradeOverUnder(0, side, line);
+        detail = `2H 0-0 · ${ft}`;
+      } else if (typeof line === 'number' && Number.isFinite(line)) {
+        if (side === 'over' && totalGoals <= line) { verdict = 'lost'; detail = `${ft} (max ${totalGoals} 2H goals)`; }
+        else if (side === 'under' && totalGoals < line) { verdict = 'won'; detail = `${ft} (max ${totalGoals} 2H goals)`; }
+        else detail = `${ft} · no HT score`;
       }
       break;
     }
@@ -151,6 +244,17 @@ export function gradeLeg(leg: DailyLeg, match: ScoreboardResult): LegOutcome {
       if (match.htHome !== null && match.htAway !== null) {
         verdict = gradeOutcome(match.htHome, match.htAway, side);
         detail = `${htStr} · ${ft}`;
+      } else if (match.homeGoals === 0 && match.awayGoals === 0) {
+        verdict = gradeOutcome(0, 0, side);
+        detail = `HT 0-0 · ${ft}`;
+      } else if (side === '1X' && match.awayGoals === 0) {
+        verdict = 'won';
+        detail = `${ft} (away scored 0)`;
+      } else if (side === 'X2' && match.homeGoals === 0) {
+        verdict = 'won';
+        detail = `${ft} (home scored 0)`;
+      } else {
+        detail = `${ft} · no HT score`;
       }
       break;
     }
@@ -158,6 +262,17 @@ export function gradeLeg(leg: DailyLeg, match: ScoreboardResult): LegOutcome {
       if (shHome !== null && shAway !== null) {
         verdict = gradeOutcome(shHome, shAway, side);
         detail = `${shStr} · ${ft}`;
+      } else if (match.homeGoals === 0 && match.awayGoals === 0) {
+        verdict = gradeOutcome(0, 0, side);
+        detail = `2H 0-0 · ${ft}`;
+      } else if (side === '1X' && match.awayGoals === 0) {
+        verdict = 'won';
+        detail = `${ft} (away scored 0)`;
+      } else if (side === 'X2' && match.homeGoals === 0) {
+        verdict = 'won';
+        detail = `${ft} (home scored 0)`;
+      } else {
+        detail = `${ft} · no HT score`;
       }
       break;
     }
@@ -191,24 +306,44 @@ export function gradeLeg(leg: DailyLeg, match: ScoreboardResult): LegOutcome {
       if (match.htHome !== null) {
         verdict = gradeOverUnder(match.htHome, side, line);
         detail = `${htStr} · ${ft}`;
+      } else if (typeof line === 'number' && Number.isFinite(line)) {
+        if (match.homeGoals === 0) { verdict = gradeOverUnder(0, side, line); detail = `${ft} (${match.home} 0)`; }
+        else if (side === 'over' && match.homeGoals <= line) { verdict = 'lost'; detail = `${ft}`; }
+        else if (side === 'under' && match.homeGoals < line) { verdict = 'won'; detail = `${ft}`; }
+        else detail = `${ft} · no HT score`;
       }
       break;
     case 'away_fh_goals_ou':
       if (match.htAway !== null) {
         verdict = gradeOverUnder(match.htAway, side, line);
         detail = `${htStr} · ${ft}`;
+      } else if (typeof line === 'number' && Number.isFinite(line)) {
+        if (match.awayGoals === 0) { verdict = gradeOverUnder(0, side, line); detail = `${ft} (${match.away} 0)`; }
+        else if (side === 'over' && match.awayGoals <= line) { verdict = 'lost'; detail = `${ft}`; }
+        else if (side === 'under' && match.awayGoals < line) { verdict = 'won'; detail = `${ft}`; }
+        else detail = `${ft} · no HT score`;
       }
       break;
     case 'home_sh_goals_ou':
       if (shHome !== null) {
         verdict = gradeOverUnder(shHome, side, line);
         detail = `${shStr} · ${ft}`;
+      } else if (typeof line === 'number' && Number.isFinite(line)) {
+        if (match.homeGoals === 0) { verdict = gradeOverUnder(0, side, line); detail = `${ft} (${match.home} 0)`; }
+        else if (side === 'over' && match.homeGoals <= line) { verdict = 'lost'; detail = `${ft}`; }
+        else if (side === 'under' && match.homeGoals < line) { verdict = 'won'; detail = `${ft}`; }
+        else detail = `${ft} · no HT score`;
       }
       break;
     case 'away_sh_goals_ou':
       if (shAway !== null) {
         verdict = gradeOverUnder(shAway, side, line);
         detail = `${shStr} · ${ft}`;
+      } else if (typeof line === 'number' && Number.isFinite(line)) {
+        if (match.awayGoals === 0) { verdict = gradeOverUnder(0, side, line); detail = `${ft} (${match.away} 0)`; }
+        else if (side === 'over' && match.awayGoals <= line) { verdict = 'lost'; detail = `${ft}`; }
+        else if (side === 'under' && match.awayGoals < line) { verdict = 'won'; detail = `${ft}`; }
+        else detail = `${ft} · no HT score`;
       }
       break;
     case 'home_yellows_ou':

@@ -286,6 +286,55 @@
         }
       },
       "required": ["enabled"]
+    },
+    "SharedLesson": {
+      "title": "SharedLesson",
+      "description": "Non-PII pooled AI win/loss post-mortem lesson shared across all users so analyses improve collectively.",
+      "type": "object",
+      "properties": {
+        "lessonId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "outcome": { "type": "string", "enum": ["won", "lost"] },
+        "home": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "away": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "match": { "type": "string", "minLength": 1, "maxLength": 210 },
+        "competitionId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "market": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "side": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "line": { "type": "number" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "causeType": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "hiddenFactors": { "type": "array", "description": "Up to 4 short non-obvious factors." },
+        "lesson": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "appliesTo": { "type": "string", "enum": ["market", "league_market", "team", "general"] },
+        "sources": { "type": "array", "description": "Up to 3 source URLs." },
+        "checkedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["lessonId", "ownerId", "outcome", "home", "away", "match", "competitionId", "market", "side", "label", "summary", "causeType", "hiddenFactors", "lesson", "appliesTo", "sources", "checkedAt", "createdAt", "updatedAt"]
+    },
+    "SharedResult": {
+      "title": "SharedResult",
+      "description": "Anonymous non-PII settled leg outcome pooled across users to accelerate calibration and Loss Guard accuracy.",
+      "type": "object",
+      "properties": {
+        "resultId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "outcome": { "type": "string", "enum": ["won", "lost"] },
+        "competitionId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "market": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "side": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "line": { "type": "number" },
+        "probability": { "type": "number" },
+        "matchKey": { "type": "string", "minLength": 1, "maxLength": 210 },
+        "matchLabel": { "type": "string", "minLength": 1, "maxLength": 210 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "settledAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["resultId", "ownerId", "outcome", "competitionId", "market", "side", "probability", "matchKey", "matchLabel", "label", "createdAt"]
     }
   },
   "firestore": {
@@ -312,6 +361,14 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Server-managed admin registry (read-only for self/admin, writes blocked from clients)."
+    },
+    "/sharedLessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/SharedLesson" },
+      "description": "Publicly readable non-PII AI win/loss lessons; verified users can publish and owners/admins can update or delete."
+    },
+    "/sharedResults/{resultId}": {
+      "schema": { "$ref": "#/entities/SharedResult" },
+      "description": "Publicly readable anonymous settled leg outcomes; verified users append their own settled outcomes."
     }
   }
 }

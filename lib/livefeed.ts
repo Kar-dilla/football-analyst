@@ -6,6 +6,7 @@ export { espnSlug };
 
 export interface LiveMatch { home: string; away: string; state: 'pre' | 'in' | 'post'; minute: number | null; homeGoals: number; awayGoals: number; homeReds: number | null; awayReds: number | null; stats: { home: TeamLive; away: TeamLive } | null }
 export interface ScoreboardResult {
+  eventId?: string;
   home: string;
   away: string;
   state: 'pre' | 'in' | 'post';
@@ -30,9 +31,18 @@ export interface TeamLive { shots: number | null; shotsOnTarget: number | null; 
 interface Team { id?: unknown; displayName?: unknown }
 interface Linescore { value?: unknown; displayValue?: unknown }
 interface Side { homeAway?: unknown; score?: unknown; team?: Team; statistics?: unknown; linescores?: unknown }
-interface Detail { redCard?: unknown; yellowCard?: unknown; type?: { text?: unknown }; team?: Team }
+interface Detail {
+  redCard?: unknown;
+  yellowCard?: unknown;
+  scoringPlay?: unknown;
+  ownGoal?: unknown;
+  penaltyKick?: unknown;
+  clock?: { value?: unknown; displayValue?: unknown };
+  type?: { text?: unknown };
+  team?: Team;
+}
 interface Comp { competitors?: unknown; details?: unknown }
-interface Ev { status?: { displayClock?: unknown; type?: { state?: unknown; description?: unknown; shortDetail?: unknown } }; competitions?: unknown }
+interface Ev { id?: unknown; status?: { displayClock?: unknown; type?: { state?: unknown; description?: unknown; shortDetail?: unknown } }; competitions?: unknown }
 
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -64,13 +74,37 @@ function redsOf(comp: Comp, h: Side, a: Side): [number | null, number | null] {
   return [hr, ar];
 }
 
-function totalCardsOf(comp: Comp): number | null {
+function statMapOf(side: Side): Map<string, number | null> {
+  const by = new Map<string, number | null>();
+  for (const s of arr(side.statistics) as { name?: unknown; displayValue?: unknown }[]) {
+    const k = str(s?.name);
+    if (k && !by.has(k)) by.set(k, num(s?.displayValue));
+  }
+  return by;
+}
+
+function statCardsOf(side: Side): { yellows: number | null; reds: number | null } {
+  const by = statMapOf(side);
+  const yellows = by.get('yellowCards') ?? null;
+  const reds = by.get('redCards') ?? null;
+  return { yellows, reds };
+}
+
+function totalCardsOf(comp: Comp, h: Side, a: Side, homeGoals: number, awayGoals: number): number | null {
+  const hs = statCardsOf(h);
+  const as = statCardsOf(a);
+  if (hs.yellows !== null && as.yellows !== null) {
+    return hs.yellows + as.yellows + (hs.reds ?? 0) + (as.reds ?? 0);
+  }
   if (!Array.isArray(comp.details)) return null;
+  // Empty details on a match with goals means ESPN did not provide event-level data; do not report 0 cards.
+  if (comp.details.length === 0 && homeGoals + awayGoals > 0) return null;
   let count = 0;
   for (const d of comp.details as Detail[]) {
     const text = String(d?.type?.text ?? '');
     if (d?.yellowCard === true || d?.redCard === true || /yellow card|red card/i.test(text)) count++;
   }
+  if (count === 0 && comp.details.length === 0) return null;
   return count;
 }
 
@@ -80,19 +114,81 @@ function halfScoreOf(side: Side): number | null {
   return num(first?.value ?? first?.displayValue);
 }
 
-function teamLive(side: Side, details: unknown): TeamLive {
-  const by = new Map<string, number | null>();
-  for (const s of arr(side.statistics) as { name?: unknown; displayValue?: unknown }[]) {
-    const k = str(s?.name);
-    if (k && !by.has(k)) by.set(k, num(s?.displayValue));
+function isFirstHalfClock(clock?: { value?: unknown; displayValue?: unknown }): boolean | null {
+  if (!clock) return null;
+  const dv = str(clock.displayValue).replace(/['’\s]/g, '');
+  const m = /^(\d+)(?:\+(\d+))?/.exec(dv);
+  if (m) {
+    const base = Number(m[1]);
+    if (base <= 45) return true;
+    return false;
   }
+  const v = num(clock.value);
+  if (v !== null && v >= 0) {
+    // ESPN soccer clock.value is typically seconds; <= 2700+stoppage in 1H, or compare cleanly.
+    const mins = v > 150 ? v / 60 : v;
+    return mins <= 45.99;
+  }
+  return null;
+}
+
+function deriveHalfScoresFromDetails(
+  comp: Comp,
+  h: Side,
+  a: Side,
+  homeGoals: number,
+  awayGoals: number,
+): [number | null, number | null] {
+  if (homeGoals === 0 && awayGoals === 0) return [0, 0];
+  if (!Array.isArray(comp.details) || comp.details.length === 0) return [null, null];
+  const hid = h.team?.id != null ? String(h.team.id) : '';
+  const aid = a.team?.id != null ? String(a.team.id) : '';
+  if (!hid || !aid) return [null, null];
+
+  const plays: Array<{ teamId: string; ownGoal: boolean; is1h: boolean | null }> = [];
+  for (const d of comp.details as Detail[]) {
+    const text = String(d?.type?.text ?? '');
+    const isGoal = d?.scoringPlay === true || (/\bgoal\b/i.test(text) && !/disallowed|no goal|saved|missed/i.test(text));
+    if (!isGoal || d?.team?.id == null) continue;
+    plays.push({
+      teamId: String(d.team.id),
+      ownGoal: d?.ownGoal === true || /own goal/i.test(text),
+      is1h: isFirstHalfClock(d.clock),
+    });
+  }
+  if (plays.length !== homeGoals + awayGoals || plays.some((p) => p.is1h === null)) {
+    return [null, null];
+  }
+
+  const tally = (flipOwnGoal: boolean): [number, number, number, number] => {
+    let fH = 0; let fA = 0; let hH = 0; let hA = 0;
+    for (const p of plays) {
+      let side: 'h' | 'a' | null = p.teamId === hid ? 'h' : p.teamId === aid ? 'a' : null;
+      if (!side) return [-1, -1, -1, -1];
+      if (flipOwnGoal && p.ownGoal) side = side === 'h' ? 'a' : 'h';
+      if (side === 'h') { fH++; if (p.is1h) hH++; } else { fA++; if (p.is1h) hA++; }
+    }
+    return [fH, fA, hH, hA];
+  };
+
+  for (const flip of [false, true]) {
+    const [fH, fA, hH, hA] = tally(flip);
+    if (fH === homeGoals && fA === awayGoals) return [hH, hA];
+  }
+  return [null, null];
+}
+
+function teamLive(side: Side, details: unknown, hasGoals = false): TeamLive {
+  const by = statMapOf(side);
   const id = side.team?.id;
-  let yellows: number | null = null;
-  if (Array.isArray(details) && id != null) {
-    yellows = 0;
-    for (const d of details as Detail[]) {
-      const did = d?.team?.id;
-      if (d?.yellowCard === true && did != null && String(did) === String(id)) yellows++;
+  let yellows: number | null = by.get('yellowCards') ?? null;
+  if (yellows === null && Array.isArray(details) && id != null && (details.length > 0 || !hasGoals)) {
+    if (details.length > 0) {
+      yellows = 0;
+      for (const d of details as Detail[]) {
+        const did = d?.team?.id;
+        if (d?.yellowCard === true && did != null && String(did) === String(id)) yellows++;
+      }
     }
   }
   return {
@@ -145,23 +241,37 @@ function parseResults(data: unknown): ScoreboardResult[] {
       const home = str(h?.team?.displayName);
       const away = str(a?.team?.displayName);
       if (!comp || !h || !a || !home || !away) continue;
-      const hStats = teamLive(h, comp.details);
-      const aStats = teamLive(a, comp.details);
+      const homeGoals = num(h.score) ?? 0;
+      const awayGoals = num(a.score) ?? 0;
+      const hasGoals = homeGoals + awayGoals > 0;
+      const hStats = teamLive(h, comp.details, hasGoals);
+      const aStats = teamLive(a, comp.details, hasGoals);
       const hc = hStats.corners;
       const ac = aStats.corners;
+      let htHome = halfScoreOf(h);
+      let htAway = halfScoreOf(a);
+      if (state === 'post' && (htHome === null || htAway === null)) {
+        const [dH, dA] = deriveHalfScoresFromDetails(comp, h, a, homeGoals, awayGoals);
+        if (dH !== null && dA !== null) {
+          htHome = dH;
+          htAway = dA;
+        }
+      }
+      const eventId = ev.id != null && String(ev.id).trim() !== '' ? String(ev.id).trim() : undefined;
       out.push({
+        ...(eventId ? { eventId } : {}),
         home,
         away,
         state,
         minute: minuteOf(ev),
         displayClock: str(ev.status?.displayClock),
         statusDetail: str(ev.status?.type?.shortDetail ?? ev.status?.type?.description),
-        homeGoals: num(h.score) ?? 0,
-        awayGoals: num(a.score) ?? 0,
-        htHome: halfScoreOf(h),
-        htAway: halfScoreOf(a),
+        homeGoals,
+        awayGoals,
+        htHome,
+        htAway,
         totalCorners: hc !== null && ac !== null ? hc + ac : null,
-        totalCards: totalCardsOf(comp),
+        totalCards: totalCardsOf(comp, h, a, homeGoals, awayGoals),
         homeCorners: hc,
         awayCorners: ac,
         homeYellows: hStats.yellows,
@@ -205,6 +315,48 @@ export async function fetchScoreboardResults(competitionId: string, ymdDate: str
     return parseResults(data);
   } catch {
     return [];
+  }
+}
+
+export async function fetchEventHalfScores(
+  competitionId: string,
+  eventId: string,
+  homeGoals: number,
+  awayGoals: number,
+): Promise<[number | null, number | null]> {
+  const slug = espnSlug(competitionId) ?? '';
+  if (!slug || !/^\d+$/.test(eventId)) return [null, null];
+  if (homeGoals === 0 && awayGoals === 0) return [0, 0];
+  try {
+    const data = await getOrSet<unknown>(`espn:sum:${slug}:${eventId}`, 6 * 3_600_000, async () => {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 6000);
+      try {
+        const res = await fetch(`https://site.api.espn.com/apis/site/v2/sports/soccer/${slug}/summary?event=${eventId}`, { signal: ctl.signal, cache: 'no-store' });
+        if (!res.ok) throw new Error(`ESPN ${res.status}`);
+        return await res.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }) as { header?: { competitions?: unknown }; keyEvents?: unknown; scoringPlays?: unknown } | null;
+
+    const comp = arr(data?.header?.competitions)[0] as Comp | undefined;
+    const sides = arr(comp?.competitors) as Side[];
+    const h = sides.find((x) => x?.homeAway === 'home');
+    const a = sides.find((x) => x?.homeAway === 'away');
+    if (!h || !a) return [null, null];
+
+    const lsH = halfScoreOf(h);
+    const lsA = halfScoreOf(a);
+    if (lsH !== null && lsA !== null) return [lsH, lsA];
+
+    const details = arr(data?.keyEvents).length > 0 ? data?.keyEvents : data?.scoringPlays;
+    if (Array.isArray(details) && details.length > 0) {
+      return deriveHalfScoresFromDetails({ ...comp, details }, h, a, homeGoals, awayGoals);
+    }
+    return [null, null];
+  } catch {
+    return [null, null];
   }
 }
 

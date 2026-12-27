@@ -8,9 +8,9 @@ import { getCompetition } from '@/lib/registry';
 import { useApp } from '@/components/AppProvider';
 import { apiFetch } from '@/lib/apiFetch';
 import type { LossPostMortem } from '@/lib/gemini';
-import { activeMonitoredMatchKeys, analyzeLossGuard, DEFAULT_GUARD_PREFS, loadGuardPrefs, saveGuardPrefs } from '@/lib/lossGuard';
+import { activeMonitoredMatchKeys, analyzeLossGuard, DEFAULT_GUARD_PREFS, extractFacts, loadGuardPrefs, saveGuardPrefs } from '@/lib/lossGuard';
 import type { GuardPrefs } from '@/lib/lossGuard';
-import { CAUSE_LABELS, extractLostLegsFromPicks, loadLossLessons, mergeLesson, saveLossLessons } from '@/lib/lossLessons';
+import { CAUSE_LABELS, extractAuditableLegsFromPicks, loadLossLessons, mergeLesson, mergeLessonLists, saveLossLessons } from '@/lib/lossLessons';
 import type { LossLesson, LostLegCandidate } from '@/lib/lossLessons';
 import { Accordion, EmptyState, Notice, Stat } from '@/components/ui';
 
@@ -107,8 +107,10 @@ function Rates({ rows, name }: { rows: Record<string, Rate>; name?: (k: string) 
 }
 
 export default function StatsView({ picks }: { picks: Pick[] }) {
-  const { monitored, notify } = useApp();
+  const { monitored, sharedLessons, sharedResults, publishLessonToShared, notify } = useApp();
   const [guardPrefs, setGuardPrefs] = useState<GuardPrefs>(DEFAULT_GUARD_PREFS);
+  const [memoryScope, setMemoryScope] = useState<'everyone' | 'you'>('everyone');
+  const [auditTab, setAuditTab] = useState<'lost' | 'won'>('lost');
   const [lessons, setLessons] = useState<LossLesson[]>([]);
   const [auditingId, setAuditingId] = useState<string>('');
   const [auditError, setAuditError] = useState<string>('');
@@ -117,14 +119,31 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
     setLessons(loadLossLessons());
   }, []);
 
+  useEffect(() => {
+    if (sharedLessons.length === 0) return;
+    setLessons((prev) => {
+      const merged = mergeLessonLists(prev, sharedLessons);
+      saveLossLessons(merged);
+      return merged;
+    });
+  }, [sharedLessons]);
+
   const persistLessons = (next: LossLesson[]) => {
     setLessons(next);
     saveLossLessons(next);
   };
 
-  const lostCandidates = useMemo(() => extractLostLegsFromPicks(picks), [picks]);
+  const auditableCandidates = useMemo(() => extractAuditableLegsFromPicks(picks), [picks]);
   const auditedIds = useMemo(() => new Set(lessons.map((l) => l.id)), [lessons]);
-  const unaudited = useMemo(() => lostCandidates.filter((c) => !auditedIds.has(c.id)), [lostCandidates, auditedIds]);
+  const unauditedLosses = useMemo(
+    () => auditableCandidates.filter((c) => c.outcome === 'lost' && !auditedIds.has(c.id)),
+    [auditableCandidates, auditedIds],
+  );
+  const unauditedWins = useMemo(
+    () => auditableCandidates.filter((c) => c.outcome === 'won' && !auditedIds.has(c.id)),
+    [auditableCandidates, auditedIds],
+  );
+  const unaudited = auditTab === 'won' ? unauditedWins : unauditedLosses;
 
   const auditOne = async (c: LostLegCandidate): Promise<boolean> => {
     setAuditingId(c.id);
@@ -135,6 +154,7 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          outcome: c.outcome,
           home: c.home,
           away: c.away,
           competitionName: compName,
@@ -148,12 +168,13 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
       });
       const data = (await res.json().catch(() => null)) as { audit?: LossPostMortem; error?: string } | null;
       if (!res.ok || !data?.audit) {
-        setAuditError(data?.error || 'Could not investigate this loss right now.');
+        setAuditError(data?.error || `Could not analyze this ${c.outcome === 'won' ? 'win' : 'loss'} right now.`);
         return false;
       }
       const a = data.audit;
       const incoming: LossLesson = {
         id: c.id,
+        outcome: c.outcome,
         home: c.home,
         away: c.away,
         match: c.match,
@@ -176,10 +197,11 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
         saveLossLessons(next);
         return next;
       });
-      notify(`Saved AI lesson for ${c.match}`);
+      void publishLessonToShared(incoming);
+      notify(`Saved ${c.outcome === 'won' ? 'win' : 'loss'} lesson for ${c.match}`);
       return true;
     } catch {
-      setAuditError('Network error while running AI post-mortem.');
+      setAuditError('Network error while running AI match analyst.');
       return false;
     } finally {
       setAuditingId('');
@@ -219,10 +241,19 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
     updatePrefs({ ...guardPrefs, blockedKeys, mutedKeys });
   };
 
+  const dedupedExtraFacts = useMemo(() => {
+    if (memoryScope !== 'everyone' || sharedResults.length === 0) return undefined;
+    const ownKeys = new Set(
+      extractFacts(picks).map((f) => `${f.matchKey}|${f.market}|${f.side}|${f.line ?? ''}`),
+    );
+    return sharedResults.filter((f) => !ownKeys.has(`${f.matchKey}|${f.market}|${f.side}|${f.line ?? ''}`));
+  }, [memoryScope, sharedResults, picks]);
+
   const guard = useMemo(
-    () => analyzeLossGuard(picks, monitored, (id) => getCompetition(id)?.name ?? id.toUpperCase()),
-    [picks, monitored],
+    () => analyzeLossGuard(picks, monitored, (id) => getCompetition(id)?.name ?? id.toUpperCase(), dedupedExtraFacts),
+    [picks, monitored, dedupedExtraFacts],
   );
+  const pooledExtrasCount = dedupedExtraFacts?.length ?? 0;
   const activeMonCount = useMemo(() => activeMonitoredMatchKeys(monitored).size, [monitored]);
   const s = computeStats(picks);
   const r = s.roi;
@@ -234,13 +265,39 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <div className="stack" style={{ gap: 2 }}>
             <span className="eyebrow" style={{ color: 'var(--muted)' }}>Loss Guard (Auto-learning)</span>
-            <span className="label">Checks settled picks &amp; ticket legs ({guard.totalLegs} analyzed) to flag and skip repeating losses.</span>
-          </div>
-          {guard.warnings.length > 0 && (
-            <span className="badge warn" style={{ fontSize: 11, padding: '2px 8px' }}>
-              {guard.warnings.length} {guard.warnings.length === 1 ? 'pattern' : 'patterns'}
+            <span className="label">
+              {guard.totalLegs}/100 settled legs analyzed
+              {memoryScope === 'everyone' && pooledExtrasCount > 0 ? ` (${pooledExtrasCount} pooled from community)` : ''}
+              {' '}to flag repeating leaks.
             </span>
-          )}
+          </div>
+          <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <div className="row" style={{ gap: 4 }} role="group" aria-label="Memory scope">
+              <button
+                type="button"
+                className={memoryScope === 'everyone' ? 'btn sm' : 'btn ghost sm'}
+                aria-pressed={memoryScope === 'everyone'}
+                onClick={() => setMemoryScope('everyone')}
+                style={{ minHeight: 26, padding: '0 9px', fontSize: 11 }}
+              >
+                Everyone
+              </button>
+              <button
+                type="button"
+                className={memoryScope === 'you' ? 'btn sm' : 'btn ghost sm'}
+                aria-pressed={memoryScope === 'you'}
+                onClick={() => setMemoryScope('you')}
+                style={{ minHeight: 26, padding: '0 9px', fontSize: 11 }}
+              >
+                You
+              </button>
+            </div>
+            {guard.warnings.length > 0 && (
+              <span className="badge warn" style={{ fontSize: 11, padding: '2px 8px' }}>
+                {guard.warnings.length} {guard.warnings.length === 1 ? 'pattern' : 'patterns'}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
@@ -321,8 +378,8 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
         <div className="stack" style={{ gap: 8, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <div className="stack" style={{ gap: 2 }}>
-              <span className="eyebrow" style={{ color: 'var(--muted)' }}>AI Loss Investigator</span>
-              <span className="label">Searches match reports to find hidden causes behind losses and feeds lessons into future Analyze &amp; Daily Slips runs.</span>
+              <span className="eyebrow" style={{ color: 'var(--muted)' }}>AI Win &amp; Loss Analyst (Shared Memory)</span>
+              <span className="label">Checks match reports for both losses and wins — separating repeatable edges from luck — and pools lessons across all users into future Analyze &amp; Daily Slips runs.</span>
             </div>
             {unaudited.length > 0 && (
               <button
@@ -332,9 +389,32 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
                 onClick={() => void auditBatch()}
                 style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
               >
-                {auditingId ? 'Investigating…' : `Investigate ${Math.min(3, unaudited.length)} ${Math.min(3, unaudited.length) === 1 ? 'loss' : 'losses'}`}
+                {auditingId ? 'Analyzing…' : `Analyze ${Math.min(3, unaudited.length)} ${auditTab === 'won' ? (Math.min(3, unaudited.length) === 1 ? 'win' : 'wins') : (Math.min(3, unaudited.length) === 1 ? 'loss' : 'losses')}`}
               </button>
             )}
+          </div>
+
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }} role="tablist" aria-label="Audit outcome filter">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={auditTab === 'lost'}
+              className={auditTab === 'lost' ? 'btn sm' : 'btn ghost sm'}
+              onClick={() => setAuditTab('lost')}
+              style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
+            >
+              Losses ({unauditedLosses.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={auditTab === 'won'}
+              className={auditTab === 'won' ? 'btn sm' : 'btn ghost sm'}
+              onClick={() => setAuditTab('won')}
+              style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
+            >
+              Wins ({unauditedWins.length})
+            </button>
           </div>
 
           {auditError && <Notice tone="warn">{auditError}</Notice>}
@@ -345,7 +425,9 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
                 <div key={c.id} className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
                   <div className="stack" style={{ gap: 1, minWidth: 0 }}>
                     <span style={{ fontWeight: 600, fontSize: 13, overflowWrap: 'anywhere' }}>{c.match}</span>
-                    <span className="label" style={{ overflowWrap: 'anywhere' }}>Lost: {c.label} ({Math.round(c.probability * 100)}%)</span>
+                    <span className="label" style={{ overflowWrap: 'anywhere' }}>
+                      {c.outcome === 'won' ? 'Won' : 'Lost'}: {c.label} ({Math.round(c.probability * 100)}%)
+                    </span>
                   </div>
                   <button
                     type="button"
@@ -354,7 +436,7 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
                     onClick={() => void auditOne(c)}
                     style={{ minHeight: 26, padding: '0 8px', fontSize: 11, flex: 'none' }}
                   >
-                    {auditingId === c.id ? 'Checking…' : 'Why?'}
+                    {auditingId === c.id ? 'Checking…' : c.outcome === 'won' ? 'Edge?' : 'Why?'}
                   </button>
                 </div>
               ))}
@@ -362,59 +444,73 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
           )}
 
           {lessons.length === 0 && unaudited.length === 0 && (
-            <div className="label" style={{ color: 'var(--muted)' }}>No lost legs to investigate yet. When a pick or ticket leg loses, tap Investigate here to pull match-report causes and save reusable lessons.</div>
+            <div className="label" style={{ color: 'var(--muted)' }}>
+              No {auditTab === 'won' ? 'winning' : 'lost'} legs to analyze yet. Once picks or ticket legs settle, tap Analyze here to pull match-report insights and share reusable lessons.
+            </div>
           )}
 
           {lessons.length > 0 && (
             <div className="stack" style={{ gap: 8 }}>
-              {lessons.map((l) => (
-                <div key={l.id} className="stack" style={{ gap: 4, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-2)', opacity: l.active ? 1 : 0.65 }}>
-                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <span className={l.causeType === 'variance' ? 'badge' : 'badge warn'} style={{ fontSize: 10, padding: '1px 7px' }}>
-                        {CAUSE_LABELS[l.causeType] ?? l.causeType}
-                      </span>
-                      <span style={{ fontWeight: 700, fontSize: 13 }}>{l.match}</span>
+              {lessons.map((l) => {
+                const isWin = l.outcome === 'won';
+                const badgeClass = isWin
+                  ? (l.causeType === 'lucky_variance' ? 'badge' : 'badge ok')
+                  : (l.causeType === 'variance' ? 'badge' : 'badge warn');
+                return (
+                  <div key={l.id} className="stack" style={{ gap: 4, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-2)', opacity: l.active ? 1 : 0.65 }}>
+                    <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span className={isWin ? 'badge ok' : 'badge bad'} style={{ fontSize: 10, padding: '1px 7px' }}>
+                          {isWin ? 'WIN' : 'LOSS'}
+                        </span>
+                        <span className={badgeClass} style={{ fontSize: 10, padding: '1px 7px' }}>
+                          {CAUSE_LABELS[l.causeType] ?? l.causeType}
+                        </span>
+                        {l.shared && (
+                          <span className="badge" style={{ fontSize: 10, padding: '1px 7px' }}>Shared</span>
+                        )}
+                        <span style={{ fontWeight: 700, fontSize: 13 }}>{l.match}</span>
+                      </div>
+                      <div className="row" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className={l.active ? 'btn secondary sm' : 'btn ghost sm'}
+                          style={{ minHeight: 24, padding: '0 8px', fontSize: 11 }}
+                          onClick={() => toggleLessonActive(l.id)}
+                        >
+                          {l.active ? 'Using ✓' : 'Paused'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          style={{ minHeight: 24, padding: '0 8px', fontSize: 11 }}
+                          onClick={() => removeLesson(l.id)}
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </div>
-                    <div className="row" style={{ gap: 6 }}>
-                      <button
-                        type="button"
-                        className={l.active ? 'btn secondary sm' : 'btn ghost sm'}
-                        style={{ minHeight: 24, padding: '0 8px', fontSize: 11 }}
-                        onClick={() => toggleLessonActive(l.id)}
-                      >
-                        {l.active ? 'Using ✓' : 'Paused'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn ghost sm"
-                        style={{ minHeight: 24, padding: '0 8px', fontSize: 11 }}
-                        onClick={() => removeLesson(l.id)}
-                      >
-                        Remove
-                      </button>
-                    </div>
+                    <div className="label" style={{ color: 'var(--text)' }}>{l.summary}</div>
+                    {l.hiddenFactors.length > 0 && (
+                      <div className="label">Key factors: {l.hiddenFactors.join(' · ')}</div>
+                    )}
+                    <div className="label" style={{ color: isWin ? 'var(--ok)' : 'var(--accent)', fontWeight: 600 }}>Lesson: {l.lesson}</div>
+                    {l.sources.length > 0 && (
+                      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                        {l.sources.filter((u) => /^https?:\/\//i.test(u)).map((u, i) => {
+                          let host = 'Source';
+                          try { host = new URL(u).hostname.replace(/^www\./i, ''); } catch { host = 'Source'; }
+                          return (
+                            <a key={`${l.id}-s-${i}`} href={u} target="_blank" rel="noopener noreferrer" className="label" style={{ textDecoration: 'underline' }}>
+                              {host}
+                            </a>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                  <div className="label" style={{ color: 'var(--text)' }}>{l.summary}</div>
-                  {l.hiddenFactors.length > 0 && (
-                    <div className="label">Hidden factors: {l.hiddenFactors.join(' · ')}</div>
-                  )}
-                  <div className="label" style={{ color: 'var(--accent)', fontWeight: 600 }}>Lesson: {l.lesson}</div>
-                  {l.sources.length > 0 && (
-                    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                      {l.sources.filter((u) => /^https?:\/\//i.test(u)).map((u, i) => {
-                        let host = 'Source';
-                        try { host = new URL(u).hostname.replace(/^www\./i, ''); } catch { host = 'Source'; }
-                        return (
-                          <a key={`${l.id}-s-${i}`} href={u} target="_blank" rel="noopener noreferrer" className="label" style={{ textDecoration: 'underline' }}>
-                            {host}
-                          </a>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { DailyLeg } from '@/lib/dailySlips';
-import { fetchScoreboardResults } from '@/lib/livefeed';
+import { fetchEventHalfScores, fetchScoreboardResults } from '@/lib/livefeed';
 import type { ScoreboardResult } from '@/lib/livefeed';
 import { gradeLeg, resultKey } from '@/lib/settleLeg';
 import type { LegOutcome } from '@/lib/settleLeg';
@@ -98,10 +98,37 @@ export async function POST(req: Request) {
   }
 
   const results: Record<string, LegOutcome> = {};
+  const summaryCache = new Map<string, Promise<[number | null, number | null]>>();
+  const needSummary = new Set([
+    'fh_double_chance', 'sh_double_chance', 'fh_goals_ou', 'sh_goals_ou',
+    'home_fh_goals_ou', 'away_fh_goals_ou', 'home_sh_goals_ou', 'away_sh_goals_ou',
+  ]);
   for (const leg of legs) {
     const match = pickMatch(leg, byComp.get(leg.competitionId) ?? []);
     if (!match) continue;
-    results[resultKey(leg)] = gradeLeg(leg, match);
+    let graded = gradeLeg(leg, match);
+    const isHalf = needSummary.has(leg.market ?? '') || /\b(1st|2nd)\s+half\b/i.test(leg.label ?? '');
+    if (
+      graded.status === 'unknown' &&
+      match.state === 'post' &&
+      isHalf &&
+      match.eventId &&
+      (match.htHome === null || match.htAway === null)
+    ) {
+      const sk = `${leg.competitionId}|${match.eventId}`;
+      let p = summaryCache.get(sk);
+      if (!p) {
+        p = fetchEventHalfScores(leg.competitionId, match.eventId, match.homeGoals, match.awayGoals);
+        summaryCache.set(sk, p);
+      }
+      const [htHome, htAway] = await p;
+      if (htHome !== null && htAway !== null) {
+        match.htHome = htHome;
+        match.htAway = htAway;
+        graded = gradeLeg(leg, match);
+      }
+    }
+    results[resultKey(leg)] = graded;
   }
 
   return NextResponse.json({ results, checkedAt: Date.now() });
