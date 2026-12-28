@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { extractAuditableLegsFromPicks, extractLostLegsFromPicks, mergeLesson, mergeLessonLists, selectRelevantLessons } from './lossLessons.ts';
+import { detectLessonPatterns, extractAuditableLegsFromPicks, extractLostLegsFromPicks, mergeLesson, mergeLessonLists, selectRelevantLessons } from './lossLessons.ts';
 import type { LossLesson } from './lossLessons.ts';
 import type { Pick as PickRecord } from './types.ts';
 
@@ -166,4 +166,56 @@ test('extractAuditableLegsFromPicks extracts both won and lost legs, emits WIN/L
   assert.equal(merged[0].active, false);
   assert.equal(merged[0].shared, true);
 });
+
+test('detectLessonPatterns surfaces early (3-4x) and strong (5+x) patterns while holding variance until 5+', () => {
+  const mk = (id: string, over: Partial<LossLesson>): LossLesson => ({
+    id,
+    outcome: 'lost',
+    home: 'Home ' + id,
+    away: 'Away ' + id,
+    match: `Home ${id} vs Away ${id}`,
+    competitionId: 'epl',
+    market: 'cards_ou',
+    side: 'over',
+    line: 2.5,
+    label: 'Over 2.5 cards',
+    summary: 'Low foul count.',
+    causeType: 'tactical_tempo',
+    hiddenFactors: ['Low fouls'],
+    lesson: 'Skip Over cards when fouls project low.',
+    appliesTo: 'league_market',
+    sources: [],
+    checkedAt: '2026-12-27T12:00:00Z',
+    active: true,
+    ...over,
+  });
+
+  const threeLosses = [mk('a1', {}), mk('a2', {}), mk('a3', {})];
+  const threeVariance = [
+    mk('v1', { causeType: 'variance', market: 'goals_ou' }),
+    mk('v2', { causeType: 'variance', market: 'goals_ou' }),
+    mk('v3', { causeType: 'variance', market: 'goals_ou' }),
+  ];
+  const fiveWins = [
+    mk('w1', { outcome: 'won', causeType: 'repeatable_edge', market: 'double_chance', lesson: 'Back strong SOT favorites on 1X.' }),
+    mk('w2', { outcome: 'won', causeType: 'repeatable_edge', market: 'double_chance', lesson: 'Back strong SOT favorites on 1X.' }),
+    mk('w3', { outcome: 'won', causeType: 'repeatable_edge', market: 'double_chance', lesson: 'Back strong SOT favorites on 1X.' }),
+    mk('w4', { outcome: 'won', causeType: 'repeatable_edge', market: 'double_chance', lesson: 'Back strong SOT favorites on 1X.' }),
+    mk('w5', { outcome: 'won', causeType: 'repeatable_edge', market: 'double_chance', lesson: 'Back strong SOT favorites on 1X.' }),
+  ];
+
+  const patterns = detectLessonPatterns([...threeLosses, ...threeVariance, ...fiveWins]);
+  assert.equal(patterns.length, 2);
+  assert.equal(patterns[0].severity, 'strong');
+  assert.equal(patterns[0].outcome, 'won');
+  assert.equal(patterns[0].count, 5);
+  assert.equal(patterns[1].severity, 'early');
+  assert.equal(patterns[1].outcome, 'lost');
+  assert.equal(patterns[1].count, 3);
+
+  const selected = selectRelevantLessons([...threeLosses, ...fiveWins], { home: 'Ipswich', away: 'Brentford', competitionId: 'epl', market: 'cards_ou' }, 4);
+  assert.match(selected[0], /^\[LOSS PATTERN · 3x · Tactical \/ tempo\]/);
+  assert.doesNotMatch(selected[0], /WIN PATTERN/);
+});
+
 

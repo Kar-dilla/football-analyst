@@ -6,23 +6,98 @@ const SEARCH_TTL_MS = 2 * 3_600_000;
 const MAX_DAILY_SEARCHES = 30;
 const searchQuota = new Map<string, number>();
 
-let client: GoogleGenAI | null = null;
-function getClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error('MISSING_KEY:GEMINI_API_KEY');
-  if (!client) {
-    client = new GoogleGenAI({
+const keyClients = new Map<string, GoogleGenAI>();
+const keyCooldownUntil = new Map<string, number>();
+let keyCursor = 0;
+
+export function getGeminiKeys(): string[] {
+  const raw = [
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_API_KEY_2,
+    process.env.GEMINI_API_KEY_3,
+  ];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const k of raw) {
+    const t = (k ?? '').trim();
+    if (!t || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+  }
+  return out;
+}
+
+export function hasGeminiKey(): boolean {
+  return getGeminiKeys().length > 0;
+}
+
+function getClientForKey(apiKey: string): GoogleGenAI {
+  let c = keyClients.get(apiKey);
+  if (!c) {
+    c = new GoogleGenAI({
       apiKey,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
+    keyClients.set(apiKey, c);
   }
-  return client;
+  return c;
+}
+
+function errorBlobOf(err: unknown): string {
+  const e = err as { status?: number; message?: string; body?: string } | null;
+  return `${e?.status ?? ''} ${e?.message ?? ''} ${typeof e?.body === 'string' ? e.body : ''}`;
+}
+
+function cooldownForError(err: unknown): number {
+  const blob = errorBlobOf(err);
+  if (/API_KEY_INVALID|PERMISSION_DENIED/i.test(blob)) return 30 * 60_000;
+  if (/RESOURCE_EXHAUSTED|\b429\b/i.test(blob)) return 5 * 60_000;
+  return 0;
+}
+
+function isRetryableKeyError(err: unknown): boolean {
+  const blob = errorBlobOf(err);
+  return /API_KEY_INVALID|PERMISSION_DENIED|RESOURCE_EXHAUSTED|\b429\b|\b500\b|\b502\b|\b503\b|\b504\b|fetch failed|timeout|ETIMEDOUT|ECONNRESET/i.test(blob);
+}
+
+/**
+ * Round-robins across GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3,
+ * skipping keys in cooldown and retrying with the next key on quota/auth/transient errors.
+ */
+export async function withGeminiClient<T>(fn: (ai: GoogleGenAI) => Promise<T>): Promise<T> {
+  const keys = getGeminiKeys();
+  if (keys.length === 0) throw new Error('MISSING_KEY:GEMINI_API_KEY');
+  const now = Date.now();
+  const start = keyCursor % keys.length;
+  keyCursor = (keyCursor + 1) % keys.length;
+
+  const rotated = [...keys.slice(start), ...keys.slice(0, start)];
+  const healthy = rotated.filter((k) => (keyCooldownUntil.get(k) ?? 0) <= now);
+  const candidates = healthy.length > 0 ? healthy : rotated;
+
+  let lastErr: unknown;
+  for (let i = 0; i < candidates.length; i++) {
+    const key = candidates[i];
+    try {
+      return await fn(getClientForKey(key));
+    } catch (err) {
+      lastErr = err;
+      const cd = cooldownForError(err);
+      if (cd > 0) keyCooldownUntil.set(key, Date.now() + cd);
+      if (i < candidates.length - 1 && isRetryableKeyError(err)) {
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr ?? new Error('GEMINI_UNAVAILABLE');
 }
 
 function takeSearchQuota(): boolean {
   const today = new Date().toISOString().slice(0, 10);
   const used = searchQuota.get(today) ?? 0;
-  if (used >= MAX_DAILY_SEARCHES) return false;
+  const limit = MAX_DAILY_SEARCHES * Math.max(1, getGeminiKeys().length);
+  if (used >= limit) return false;
   if (searchQuota.size > 4) searchQuota.clear();
   searchQuota.set(today, used + 1);
   return true;
@@ -36,18 +111,19 @@ function parseJsonObject(text: string): unknown {
 }
 
 export async function callGeminiJSON(system: string, user: string): Promise<unknown> {
-  const ai = getClient();
-  const interaction = await ai.interactions.create({
-    model: MODEL,
-    system_instruction: system,
-    input: user,
-    generation_config: { thinking_level: 'low' },
-    response_format: { type: 'text', mime_type: 'application/json' },
-    store: false,
+  return withGeminiClient(async (ai) => {
+    const interaction = await ai.interactions.create({
+      model: MODEL,
+      system_instruction: system,
+      input: user,
+      generation_config: { thinking_level: 'low' },
+      response_format: { type: 'text', mime_type: 'application/json' },
+      store: false,
+    });
+    const text = interaction.output_text?.trim() ?? '';
+    if (!text) throw new Error('GEMINI_EMPTY_OUTPUT');
+    return parseJsonObject(text);
   });
-  const text = interaction.output_text?.trim() ?? '';
-  if (!text) throw new Error('GEMINI_EMPTY_OUTPUT');
-  return parseJsonObject(text);
 }
 
 const OFF_TOPIC =
@@ -87,7 +163,7 @@ export async function searchMatchContextWithGemini(
   opts: { needNews: boolean; needReferee: boolean; needLineups?: boolean },
 ): Promise<MatchSearchContext> {
   const needLineups = opts.needLineups === true;
-  if (!process.env.GEMINI_API_KEY || (!opts.needNews && !opts.needReferee && !needLineups)) {
+  if (!hasGeminiKey() || (!opts.needNews && !opts.needReferee && !needLineups)) {
     return EMPTY_CTX;
   }
   const flags = `${opts.needNews ? 'n' : ''}${needLineups ? 'l' : ''}${opts.needReferee ? 'r' : ''}`;
@@ -98,7 +174,6 @@ export async function searchMatchContextWithGemini(
       SEARCH_TTL_MS,
       async () => {
         if (!takeSearchQuota()) return EMPTY_CTX;
-        const ai = getClient();
         const today = new Date().toISOString().slice(0, 10);
         const asks: string[] = [];
         if (opts.needReferee) asks.push('the officially appointed match referee (only if confirmed for this upcoming fixture, otherwise empty string)');
@@ -109,15 +184,17 @@ export async function searchMatchContextWithGemini(
           `Find ${asks.join('; ')}. ` +
           `Ignore women's, youth, and reserve teams. Do not invent players, injuries, lineups, or referees; leave unknown fields empty.`;
 
-        const interaction = await ai.interactions.create({
-          model: MODEL,
-          system_instruction:
-            'You extract verified pre-match football facts from Google Search results. Return ONLY a JSON object with exact shape {"referee": string, "news": string[], "injuries": string[], "expectedLineup": string[]}. Never invent a referee, player, injury, or lineup; leave referee as "" and arrays as [] if unconfirmed. Keep each news item under 220 characters and each injury item under 120 characters.',
-          input: prompt,
-          tools: [{ type: 'google_search' }],
-          generation_config: { thinking_level: 'low' },
-          store: false,
-        });
+        const interaction = await withGeminiClient((ai) =>
+          ai.interactions.create({
+            model: MODEL,
+            system_instruction:
+              'You extract verified pre-match football facts from Google Search results. Return ONLY a JSON object with exact shape {"referee": string, "news": string[], "injuries": string[], "expectedLineup": string[]}. Never invent a referee, player, injury, or lineup; leave referee as "" and arrays as [] if unconfirmed. Keep each news item under 220 characters and each injury item under 120 characters.',
+            input: prompt,
+            tools: [{ type: 'google_search' }],
+            generation_config: { thinking_level: 'low' },
+            store: false,
+          }),
+        );
 
         const citations: string[] = [];
         for (const step of interaction.steps ?? []) {
@@ -201,7 +278,6 @@ export async function searchLiveCommentaryWithGemini(
   competitionName: string,
   minute?: number,
 ): Promise<LiveCommentary> {
-  const ai = getClient();
   const cacheKey = `gm:live:${competitionName}:${home}|${away}`.toLowerCase();
   return getOrSet<LiveCommentary>(cacheKey, LIVE_TTL_MS, async () => {
     if (!takeLiveSearchQuota()) {
@@ -218,15 +294,17 @@ export async function searchLiveCommentaryWithGemini(
       `2) Up to 4 short factual live match notes: injuries, substitutions, red cards, weather/pitch conditions, or clear tactical/momentum shifts. ` +
       `Do NOT include betting odds, predictions, or tips. Do NOT invent events or cite past meetings. Ignore women's, youth, and reserve teams.`;
 
-    const interaction = await ai.interactions.create({
-      model: LIVE_MODEL,
-      system_instruction:
-        'You summarize verified live football match commentary from Google Search results. Return ONLY a JSON object with exact shape {"addedTime": string, "notes": string[]}. Leave addedTime as "" if stoppage time is not explicitly reported, and notes as [] if no current live commentary is available. Never include betting odds or advice. Keep each note under 220 characters.',
-      input: prompt,
-      tools: [{ type: 'google_search' }],
-      generation_config: { thinking_level: 'low' },
-      store: false,
-    });
+    const interaction = await withGeminiClient((ai) =>
+      ai.interactions.create({
+        model: LIVE_MODEL,
+        system_instruction:
+          'You summarize verified live football match commentary from Google Search results. Return ONLY a JSON object with exact shape {"addedTime": string, "notes": string[]}. Leave addedTime as "" if stoppage time is not explicitly reported, and notes as [] if no current live commentary is available. Never include betting odds or advice. Keep each note under 220 characters.',
+        input: prompt,
+        tools: [{ type: 'google_search' }],
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      }),
+    );
 
     const seen = new Set<string>();
     const sources: LiveSource[] = [];
@@ -286,7 +364,8 @@ export type LossCauseType =
   | 'lucky_variance'
   | 'lineup_advantage'
   | 'referee_match'
-  | 'tactical_edge';
+  | 'tactical_edge'
+  | 'anomalous_swing';
 
 export interface LossPostMortem {
   outcome: 'won' | 'lost';
@@ -315,17 +394,19 @@ const VALID_CAUSES = new Set<LossCauseType>([
   'lineup_advantage',
   'referee_match',
   'tactical_edge',
+  'anomalous_swing',
 ]);
 
 const VALID_SCOPES = new Set<LossPostMortem['appliesTo']>(['market', 'league_market', 'team', 'general']);
 const AUDIT_TTL_MS = 7 * 24 * 3_600_000;
-const MAX_DAILY_AUDITS = 35;
+const MAX_DAILY_AUDITS = 40;
 const auditQuota = new Map<string, number>();
 
 function takeAuditQuota(): boolean {
   const today = new Date().toISOString().slice(0, 10);
   const used = auditQuota.get(today) ?? 0;
-  if (used >= MAX_DAILY_AUDITS) return false;
+  const limit = MAX_DAILY_AUDITS * Math.max(1, getGeminiKeys().length);
+  if (used >= limit) return false;
   if (auditQuota.size > 4) auditQuota.clear();
   auditQuota.set(today, used + 1);
   return true;
@@ -342,13 +423,14 @@ export interface LossAuditInput {
   outcome?: 'won' | 'lost';
   modelProb?: number;
   settledAt?: string;
+  matchFacts?: string;
 }
 
 export async function investigateLossWithGemini(input: LossAuditInput): Promise<LossPostMortem> {
-  const ai = getClient();
+  if (!hasGeminiKey()) throw new Error('MISSING_KEY:GEMINI_API_KEY');
   const outcome: 'won' | 'lost' = input.outcome === 'won' ? 'won' : 'lost';
   const dateHint = input.settledAt ? input.settledAt.slice(0, 10) : '';
-  const cacheKey = `gm:audit2:${outcome}:${input.competitionName}:${input.home}|${input.away}:${input.market}:${input.side}:${input.line ?? ''}:${dateHint}`.toLowerCase();
+  const cacheKey = `gm:audit3:${outcome}:${input.competitionName}:${input.home}|${input.away}:${input.market}:${input.side}:${input.line ?? ''}:${dateHint}`.toLowerCase();
 
   return getOrSet<LossPostMortem>(cacheKey, AUDIT_TTL_MS, async () => {
     if (!takeAuditQuota()) {
@@ -358,41 +440,56 @@ export async function investigateLossWithGemini(input: LossAuditInput): Promise<
       ? ` (model estimated ${Math.round(input.modelProb * 100)}% chance)`
       : '';
     const whenText = dateHint ? ` Around ${dateHint}.` : '';
+    const factsBlock = input.matchFacts ? `\n${input.matchFacts}\n` : '';
     const prompt = outcome === 'won'
       ? `Men's first-team football match: ${input.home} vs ${input.away} (${input.competitionName}).${whenText} ` +
-        `WON bet: ${input.label} [${input.market} / ${input.side}${input.line !== undefined ? ` ${input.line}` : ''}]${probText}. ` +
+        `WON bet: ${input.label} [${input.market} / ${input.side}${input.line !== undefined ? ` ${input.line}` : ''}]${probText}.${factsBlock} ` +
         `Search match reports, official stats, commentary, and post-match notes to find why this bet WON — ` +
         `including non-obvious factors such as tactical control/tempo, lineup advantage, referee card profile matching expectations, ` +
-        `set-piece/corner dominance, OR whether the win was actually lucky (late goal, red card, woodwork, missed penalty). ` +
-        `Distinguish genuine repeatable edge from lucky variance. Do NOT invent events, scores, or stats. Ignore women's, youth, and reserve teams.`
+        `set-piece/corner dominance, OR whether the win was actually lucky or anomalous (late goal, red card, own goals, penalties, woodwork). ` +
+        `Distinguish genuine repeatable edge from lucky variance. Do NOT invent events, scores, or stats. NEVER accuse any team, player, or referee of match-fixing; only note factual anomalies if reported. Ignore women's, youth, and reserve teams.`
       : `Men's first-team football match: ${input.home} vs ${input.away} (${input.competitionName}).${whenText} ` +
-        `LOST bet: ${input.label} [${input.market} / ${input.side}${input.line !== undefined ? ` ${input.line}` : ''}]${probText}. ` +
+        `LOST bet: ${input.label} [${input.market} / ${input.side}${input.line !== undefined ? ` ${input.line}` : ''}]${probText}.${factsBlock} ` +
         `Search match reports, official stats, commentary, and post-match notes to find what actually happened in this match that caused the bet to lose — ` +
         `including non-obvious factors such as early red cards, in-game injuries, rotated/weakened starting XIs, very low or high foul/tempo counts, ` +
-        `referee leniency/strictness, missed penalties/woodwork/big xG swings, weather/pitch issues, parked-bus tactics, or late goals. ` +
-        `Distinguish genuine repeatable patterns from normal variance. Do NOT invent events, scores, or stats. Ignore women's, youth, and reserve teams.`;
+        `referee leniency/strictness, missed penalties/own goals/woodwork/big xG swings, weather/pitch issues, parked-bus tactics, late collapses, or reported unusual betting/integrity alerts. ` +
+        `Distinguish genuine repeatable patterns from normal variance and anomalous swings. NEVER accuse any team, player, or referee of match-fixing; describe unusual match events strictly as factual anomalies. Do NOT invent events, scores, or stats. Ignore women's, youth, and reserve teams.`;
 
     const system = outcome === 'won'
       ? 'You are a candid football match post-mortem analyst reviewing a WINNING bet. Return ONLY a JSON object with exact shape: ' +
-        '{"summary": string, "causeType": "repeatable_edge"|"lucky_variance"|"red_card"|"lineup_advantage"|"referee_match"|"tactical_edge"|"late_swing"|"variance", ' +
+        '{"summary": string, "causeType": "repeatable_edge"|"lucky_variance"|"red_card"|"lineup_advantage"|"referee_match"|"tactical_edge"|"late_swing"|"anomalous_swing"|"variance", ' +
         '"hiddenFactors": string[], "lesson": string, "appliesTo": "market"|"league_market"|"team"|"general"}. ' +
         'Keep summary under 220 characters. hiddenFactors: 1-3 short non-obvious details from the match report (empty array if no report found). ' +
-        'lesson: ONE short actionable rule (under 155 characters) on what worked and should be reinforced (or warn honestly if the win was lucky variance). ' +
-        'Never invent stats or events.'
+        'lesson: ONE short actionable rule (under 155 characters) on what worked and should be reinforced (or warn honestly if the win was lucky or anomalous). ' +
+        'Never invent stats or events, and never accuse anyone of fixing.'
       : 'You are a candid football match post-mortem analyst reviewing a LOSING bet. Return ONLY a JSON object with exact shape: ' +
-        '{"summary": string, "causeType": "variance"|"red_card"|"lineup_rotation"|"injury_in_game"|"referee_lenient"|"referee_strict"|"tactical_tempo"|"weather_pitch"|"late_swing"|"model_blindspot", ' +
+        '{"summary": string, "causeType": "variance"|"red_card"|"lineup_rotation"|"injury_in_game"|"referee_lenient"|"referee_strict"|"tactical_tempo"|"weather_pitch"|"late_swing"|"model_blindspot"|"anomalous_swing", ' +
         '"hiddenFactors": string[], "lesson": string, "appliesTo": "market"|"league_market"|"team"|"general"}. ' +
         'Keep summary under 220 characters (factual, concise). hiddenFactors: 1-3 short non-obvious details from the match report (empty array if no report found). ' +
         'lesson: ONE short actionable rule (under 155 characters) future analyses should check before backing a similar bet (if pure variance or no report found, say so honestly). ' +
-        'Never invent stats or events.';
+        'Never invent stats or events, and never accuse anyone of fixing.';
 
-    const interaction = await ai.interactions.create({
-      model: LIVE_MODEL,
-      system_instruction: system,
-      input: prompt,
-      tools: [{ type: 'google_search' }],
-      generation_config: { thinking_level: 'low' },
-      store: false,
+    const interaction = await withGeminiClient(async (ai) => {
+      try {
+        return await ai.interactions.create({
+          model: LIVE_MODEL,
+          system_instruction: system,
+          input: prompt,
+          tools: [{ type: 'google_search' }],
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        });
+      } catch (firstErr) {
+        if (isRetryableKeyError(firstErr)) throw firstErr;
+        return await ai.interactions.create({
+          model: MODEL,
+          system_instruction: system,
+          input: prompt,
+          tools: [{ type: 'google_search' }],
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        });
+      }
     });
 
     const citations: string[] = [];
@@ -421,16 +518,16 @@ export async function investigateLossWithGemini(input: LossAuditInput): Promise<
     };
 
     const summary = typeof parsed.summary === 'string' && parsed.summary.trim().length > 0
-      ? parsed.summary.replace(/\s+/g, ' ').trim().slice(0, 240)
+      ? parsed.summary.replace(/\s+/g, ' ').trim().slice(0, 255)
       : outcome === 'won'
         ? 'No detailed match report found to verify whether this win was repeatable edge or variance.'
         : 'No detailed match report found to explain this loss beyond normal variance.';
     const defaultCause: LossCauseType = outcome === 'won' ? 'repeatable_edge' : 'variance';
     const rawCause = typeof parsed.causeType === 'string' ? parsed.causeType.trim() as LossCauseType : defaultCause;
     const causeType: LossCauseType = VALID_CAUSES.has(rawCause) ? rawCause : defaultCause;
-    const hiddenFactors = cleanList(parsed.hiddenFactors, 160, 3, 6);
+    const hiddenFactors = cleanList(parsed.hiddenFactors, 155, 3, 6);
     const lesson = typeof parsed.lesson === 'string' && parsed.lesson.trim().length > 0
-      ? parsed.lesson.replace(/\s+/g, ' ').trim().slice(0, 180)
+      ? parsed.lesson.replace(/\s+/g, ' ').trim().slice(0, 195)
       : outcome === 'won'
         ? `Track whether ${input.market} setups like ${input.home} vs ${input.away} keep winning before boosting weight.`
         : `Treat single ${input.market} losses like ${input.home} vs ${input.away} cautiously unless the same tactical or squad factor repeats.`;

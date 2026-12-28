@@ -57,6 +57,7 @@ export const CAUSE_LABELS: Record<LossCauseType, string> = {
   lineup_advantage: 'Lineup edge',
   referee_match: 'Ref match',
   tactical_edge: 'Tactical edge',
+  anomalous_swing: 'Anomalous swing',
 };
 
 function safeId(parts: Array<string | number | undefined>): string {
@@ -142,6 +143,87 @@ export function extractLostLegsFromPicks(picks: PickRecord[]): LostLegCandidate[
   return extractAuditableLegsFromPicks(picks).filter((x) => x.outcome === 'lost');
 }
 
+export interface LessonPattern {
+  key: string;
+  outcome: 'won' | 'lost';
+  causeType: LossCauseType;
+  market?: string;
+  count: number;
+  severity: 'strong' | 'early';
+  title: string;
+  detail: string;
+  sampleMatches: string[];
+}
+
+export function detectLessonPatterns(lessons: LossLesson[]): LessonPattern[] {
+  const active = lessons.filter((l) => l.active);
+  const byCauseMarket = new Map<string, LossLesson[]>();
+  const byCause = new Map<string, LossLesson[]>();
+
+  for (const l of active) {
+    const outcome: 'won' | 'lost' = l.outcome === 'won' ? 'won' : 'lost';
+    const k1 = `${outcome}:${l.causeType}:${l.market}`;
+    const arr1 = byCauseMarket.get(k1) ?? [];
+    arr1.push(l);
+    byCauseMarket.set(k1, arr1);
+
+    const k2 = `${outcome}:${l.causeType}`;
+    const arr2 = byCause.get(k2) ?? [];
+    arr2.push(l);
+    byCause.set(k2, arr2);
+  }
+
+  const patterns: LessonPattern[] = [];
+  const usedCauseOutcomes = new Set<string>();
+
+  for (const [key, list] of byCauseMarket.entries()) {
+    const outcome: 'won' | 'lost' = list[0].outcome === 'won' ? 'won' : 'lost';
+    const causeType = list[0].causeType;
+    const market = list[0].market;
+    const minN = causeType === 'variance' ? 5 : 3;
+    if (list.length < minN) continue;
+    const severity: 'strong' | 'early' = list.length >= 5 ? 'strong' : 'early';
+    const label = CAUSE_LABELS[causeType] ?? causeType;
+    const word = outcome === 'won' ? 'wins' : 'losses';
+    usedCauseOutcomes.add(`${outcome}:${causeType}`);
+    patterns.push({
+      key,
+      outcome,
+      causeType,
+      market,
+      count: list.length,
+      severity,
+      title: `${label} (${list.length} ${word} · ${market})`,
+      detail: list[0].lesson,
+      sampleMatches: list.slice(0, 3).map((x) => x.match),
+    });
+  }
+
+  for (const [key, list] of byCause.entries()) {
+    const outcome: 'won' | 'lost' = list[0].outcome === 'won' ? 'won' : 'lost';
+    const causeType = list[0].causeType;
+    if (usedCauseOutcomes.has(`${outcome}:${causeType}`)) continue;
+    const minN = causeType === 'variance' ? 5 : 3;
+    if (list.length < minN) continue;
+    const severity: 'strong' | 'early' = list.length >= 5 ? 'strong' : 'early';
+    const label = CAUSE_LABELS[causeType] ?? causeType;
+    const word = outcome === 'won' ? 'wins' : 'losses';
+    patterns.push({
+      key,
+      outcome,
+      causeType,
+      count: list.length,
+      severity,
+      title: `${label} (${list.length} ${word})`,
+      detail: list[0].lesson,
+      sampleMatches: list.slice(0, 3).map((x) => x.match),
+    });
+  }
+
+  patterns.sort((a, b) => (a.severity === b.severity ? b.count - a.count : a.severity === 'strong' ? -1 : 1));
+  return patterns.slice(0, 8);
+}
+
 export function selectRelevantLessons(
   lessons: LossLesson[],
   target: { home?: string; away?: string; competitionId?: string; market?: string; markets?: string[] },
@@ -154,6 +236,14 @@ export function selectRelevantLessons(
     ...(target.market ? [target.market] : []),
     ...(target.markets ?? []),
   ]);
+
+  const patternLines: string[] = [];
+  for (const p of detectLessonPatterns(active)) {
+    if (p.market && marketSet.size > 0 && !marketSet.has(p.market) && !marketSet.has(groupForMarket(p.market))) continue;
+    const tag = p.outcome === 'won' ? 'WIN PATTERN' : 'LOSS PATTERN';
+    patternLines.push(`[${tag} · ${p.count}x · ${CAUSE_LABELS[p.causeType] ?? p.causeType}] ${p.detail}`.slice(0, 210));
+    if (patternLines.length >= 2) break;
+  }
 
   const scored: Array<{ score: number; checkedAt: string; text: string }> = [];
   for (const l of active) {
@@ -180,7 +270,7 @@ export function selectRelevantLessons(
   }
 
   scored.sort((a, b) => b.score - a.score || b.checkedAt.localeCompare(a.checkedAt));
-  return scored.slice(0, max).map((s) => s.text);
+  return [...patternLines, ...scored.map((s) => s.text)].slice(0, max);
 }
 
 function groupForMarket(market: string): string {

@@ -23,8 +23,16 @@ import {
   updateCloudPick,
 } from '@/lib/cloudStore';
 import type { SharedResultRecord } from '@/lib/cloudStore';
-import { loadLossLessons, mergeLessonLists, saveLossLessons } from '@/lib/lossLessons';
-import type { LossLesson } from '@/lib/lossLessons';
+import {
+  extractAuditableLegsFromPicks,
+  loadLossLessons,
+  mergeLesson,
+  mergeLessonLists,
+  saveLossLessons,
+} from '@/lib/lossLessons';
+import type { LossLesson, LostLegCandidate } from '@/lib/lossLessons';
+import type { LossPostMortem } from '@/lib/gemini';
+import { getCompetition } from '@/lib/registry';
 import { loadMonitored, MAX_MONITORED, saveMonitored } from '@/lib/monitor';
 import type { MonitoredGame } from '@/lib/monitor';
 import type { MenuItem } from '@/lib/best';
@@ -41,7 +49,19 @@ export interface AppState {
   analysis: Analysis | null; threshold: number; raw: string; competitionId: string; usedGapFill: boolean;
   analyzeError: string; picks: Pick[]; picksReady: boolean; slip: SlipLeg[]; monitored: MonitoredGame[];
   sharedLessons: LossLesson[];
+  lessons: LossLesson[];
   sharedResults: SharedResultRecord[];
+  analystQueueStatus: {
+    running: boolean;
+    currentMatch: string;
+    remaining: number;
+    lastNotice: string;
+    lastError: string;
+  };
+  analyzeLegNow: (c: LostLegCandidate) => Promise<boolean>;
+  runAnalystSweep: () => void;
+  toggleLessonActive: (id: string) => void;
+  removeLesson: (id: string) => void;
   publishLessonToShared: (lesson: LossLesson) => Promise<void>;
   publishOutcomeToShared: (item: Parameters<typeof publishSharedResult>[1]) => Promise<void>;
   setResult: (analysis: Analysis, threshold: number, raw: string, competitionId: string) => void;
@@ -112,7 +132,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [slip, setSlip] = useState<SlipLeg[]>([]);
   const [monitored, setMonitored] = useState<MonitoredGame[]>([]);
   const [sharedLessons, setSharedLessons] = useState<LossLesson[]>([]);
+  const [sharedLessonsReady, setSharedLessonsReady] = useState(false);
+  const [lessons, setLessons] = useState<LossLesson[]>([]);
   const [sharedResults, setSharedResults] = useState<SharedResultRecord[]>([]);
+  const [analystQueueStatus, setAnalystQueueStatus] = useState({
+    running: false,
+    currentMatch: '',
+    remaining: 0,
+    lastNotice: '',
+    lastError: '',
+  });
+  const [sweepTick, setSweepTick] = useState(0);
+  const lessonsRef = useRef<LossLesson[]>([]);
+  const workerBusyRef = useRef(false);
+  const attemptCountRef = useRef<Map<string, number>>(new Map());
+  const mountedRef = useRef(true);
   const [toast, setToast] = useState<{ message: string; undo?: () => void } | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [analysisSession, setAnalysisSession] = useState(0);
@@ -202,16 +236,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [authReady, uid]);
 
   useEffect(() => {
-    void listSharedLessons(80).then((remote) => {
-      if (remote.length === 0) return;
-      setSharedLessons(remote);
-      const merged = mergeLessonLists(loadLossLessons(), remote);
-      saveLossLessons(merged);
-    });
+    const local = loadLossLessons();
+    lessonsRef.current = local;
+    setLessons(local);
+    void listSharedLessons(80)
+      .then((remote) => {
+        if (!mountedRef.current) return;
+        setSharedLessons(remote);
+        const merged = mergeLessonLists(loadLossLessons(), remote);
+        lessonsRef.current = merged;
+        setLessons(merged);
+        saveLossLessons(merged);
+      })
+      .finally(() => {
+        if (mountedRef.current) setSharedLessonsReady(true);
+      });
     void listSharedResults(400).then((remote) => {
-      if (remote.length > 0) setSharedResults(remote);
+      if (mountedRef.current && remote.length > 0) setSharedResults(remote);
     });
   }, []);
+
+  const commitLessons = useCallback((next: LossLesson[]) => {
+    lessonsRef.current = next;
+    setLessons(next);
+    saveLossLessons(next);
+  }, []);
+
+  const toggleLessonActive = useCallback((id: string) => {
+    commitLessons(lessonsRef.current.map((l) => (l.id === id ? { ...l, active: !l.active } : l)));
+  }, [commitLessons]);
+
+  const removeLesson = useCallback((id: string) => {
+    commitLessons(lessonsRef.current.filter((l) => l.id !== id));
+  }, [commitLessons]);
 
   const publishLessonToShared = useCallback(async (lesson: LossLesson) => {
     if (!uid || !user?.emailVerified) return;
@@ -220,6 +277,146 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSharedLessons((prev) => [{ ...lesson, shared: true }, ...prev.filter((x) => x.id !== lesson.id)].slice(0, 80));
     }
   }, [uid, user?.emailVerified]);
+
+  const executeLegAudit = useCallback(async (c: LostLegCandidate, silent: boolean): Promise<boolean> => {
+    try {
+      const compName = getCompetition(c.competitionId)?.name ?? c.competitionId.toUpperCase();
+      const res = await apiFetch('/api/loss-audit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          outcome: c.outcome,
+          home: c.home,
+          away: c.away,
+          competitionId: c.competitionId,
+          competitionName: compName,
+          market: c.market,
+          side: c.side,
+          line: c.line,
+          label: c.label,
+          modelProb: c.probability,
+          settledAt: c.settledAt,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        audit?: LossPostMortem;
+        notice?: string;
+        error?: string;
+      } | null;
+      if (!res.ok || !data?.audit) {
+        if (mountedRef.current) {
+          setAnalystQueueStatus((s) => ({
+            ...s,
+            lastError: data?.error || `Could not analyze ${c.match}.`,
+          }));
+        }
+        return false;
+      }
+      const a = data.audit;
+      const incoming: LossLesson = {
+        id: c.id,
+        outcome: c.outcome,
+        home: c.home,
+        away: c.away,
+        match: c.match,
+        competitionId: c.competitionId,
+        market: c.market,
+        side: c.side,
+        ...(c.line !== undefined ? { line: c.line } : {}),
+        label: c.label,
+        summary: a.summary,
+        causeType: a.causeType,
+        hiddenFactors: a.hiddenFactors,
+        lesson: a.lesson,
+        appliesTo: a.appliesTo,
+        sources: a.sources,
+        checkedAt: a.checkedAt,
+        active: true,
+      };
+      const merged = mergeLesson(lessonsRef.current, incoming);
+      commitLessons(merged);
+      void publishLessonToShared(incoming);
+      if (mountedRef.current) {
+        setAnalystQueueStatus((s) => ({
+          ...s,
+          lastError: '',
+          lastNotice: data.notice ?? '',
+        }));
+      }
+      if (!silent) {
+        notify(`Saved ${c.outcome === 'won' ? 'win' : 'loss'} lesson for ${c.match}`);
+      }
+      return true;
+    } catch {
+      if (mountedRef.current) {
+        setAnalystQueueStatus((s) => ({ ...s, lastError: `Network error analyzing ${c.match}.` }));
+      }
+      return false;
+    }
+  }, [commitLessons, publishLessonToShared, notify]);
+
+  const analyzeLegNow = useCallback(async (c: LostLegCandidate): Promise<boolean> => {
+    attemptCountRef.current.set(c.id, (attemptCountRef.current.get(c.id) ?? 0) + 1);
+    setAnalystQueueStatus((s) => ({ ...s, running: true, currentMatch: c.match, lastError: '' }));
+    const ok = await executeLegAudit(c, false);
+    if (mountedRef.current) {
+      setAnalystQueueStatus((s) => ({ ...s, running: false, currentMatch: '' }));
+    }
+    return ok;
+  }, [executeLegAudit]);
+
+  const runAnalystSweep = useCallback(() => {
+    attemptCountRef.current.clear();
+    setSweepTick((t) => t + 1);
+  }, []);
+
+  // Steady background Win & Loss Analyst:
+  // Once picks and shared memory finish loading, analyzes any unanalyzed settled legs one by one
+  // (losses first, then wins) with a gentle 3.5s gap, then rechecks logs automatically.
+  useEffect(() => {
+    if (!picksReady || !sharedLessonsReady || workerBusyRef.current) return;
+    const all = extractAuditableLegsFromPicks(picks);
+    const doneIds = new Set(lessonsRef.current.map((l) => l.id));
+    const pending = all
+      .filter((c) => !doneIds.has(c.id) && (attemptCountRef.current.get(c.id) ?? 0) < 2)
+      .sort((a, b) => {
+        if (a.outcome !== b.outcome) return a.outcome === 'lost' ? -1 : 1;
+        return (b.settledAt ?? '').localeCompare(a.settledAt ?? '');
+      });
+
+    if (pending.length === 0) {
+      setAnalystQueueStatus((s) => (s.running || s.remaining > 0 ? { ...s, running: false, currentMatch: '', remaining: 0 } : s));
+      return;
+    }
+
+    workerBusyRef.current = true;
+    const next = pending[0];
+    attemptCountRef.current.set(next.id, (attemptCountRef.current.get(next.id) ?? 0) + 1);
+    setAnalystQueueStatus((s) => ({
+      ...s,
+      running: true,
+      currentMatch: next.match,
+      remaining: pending.length,
+    }));
+
+    const timerId = setTimeout(() => {
+      void executeLegAudit(next, true).finally(() => {
+        workerBusyRef.current = false;
+        if (!mountedRef.current) return;
+        setAnalystQueueStatus((s) => ({
+          ...s,
+          running: false,
+          currentMatch: '',
+        }));
+        setSweepTick((t) => t + 1);
+      });
+    }, 3500);
+
+    return () => {
+      clearTimeout(timerId);
+      workerBusyRef.current = false;
+    };
+  }, [picksReady, sharedLessonsReady, picks, lessons.length, sweepTick, executeLegAudit]);
 
   const publishOutcomeToShared = useCallback(async (item: Parameters<typeof publishSharedResult>[1]) => {
     if (!uid || !user?.emailVerified) return;
@@ -252,9 +449,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [uid, user?.emailVerified]);
 
-  useEffect(() => () => {
-    if (timer.current) clearTimeout(timer.current);
-    if (slipSaveTimer.current) clearTimeout(slipSaveTimer.current);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timer.current) clearTimeout(timer.current);
+      if (slipSaveTimer.current) clearTimeout(slipSaveTimer.current);
+    };
   }, []);
 
   function bumpSession() { sessionRef.current += 1; setAnalysisSession(sessionRef.current); }
@@ -474,7 +675,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value: AppState = {
     analysis, threshold, raw, competitionId, usedGapFill, analyzeError, picks, picksReady, slip, monitored,
-    sharedLessons, sharedResults, publishLessonToShared, publishOutcomeToShared,
+    sharedLessons, lessons, sharedResults, analystQueueStatus,
+    analyzeLegNow, runAnalystSweep, toggleLessonActive, removeLesson,
+    publishLessonToShared, publishOutcomeToShared,
     setResult, rerun, analyzeItem, refreshPicks, addPickRecord, patchPickRecord, deletePickRecord,
     addMonitored, addMonitoredBatch, removeMonitored, removeMonitoredBatch, isMonitored,
     addLeg, removeLeg, clearSlip, savePickNow, addAnalysisToSlip, notify,

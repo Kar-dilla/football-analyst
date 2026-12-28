@@ -1,4 +1,4 @@
-import { investigateLossWithGemini } from '@/lib/gemini';
+import { runMatchAudit } from '@/lib/matchAudit';
 import { allowOpenAccess } from '@/lib/serverAuth';
 
 export const runtime = 'nodejs';
@@ -22,6 +22,7 @@ export async function POST(req: Request): Promise<Response> {
 
   const home = str(b.home, 80);
   const away = str(b.away, 80);
+  const competitionId = str(b.competitionId, 40) || undefined;
   const competitionName = str(b.competitionName, 80) || 'Football';
   const market = str(b.market, 40);
   const side = str(b.side, 20);
@@ -38,9 +39,10 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   try {
-    const audit = await investigateLossWithGemini({
+    const result = await runMatchAudit({
       home,
       away,
+      competitionId,
       competitionName,
       market,
       side,
@@ -50,15 +52,10 @@ export async function POST(req: Request): Promise<Response> {
       modelProb,
       settledAt,
     });
-    return json({ audit });
+    return json(result);
   } catch (e) {
-    const msg = e instanceof Error ? e.message : '';
-    if (msg.startsWith('MISSING_KEY:')) {
-      return json({ error: `Server setup incomplete: ${msg.slice(12).trim()} is not configured.` }, 500);
-    }
-    if (msg.includes('HTTP_429')) {
-      return json({ error: 'Daily AI loss-audit quota reached. Try again later.' }, 429);
-    }
-    return json({ error: 'Could not run AI post-mortem for this match right now.' }, 502);
+    const err = e as { status?: number; message?: string; name?: string } | null;
+    console.error('[loss-audit] unexpected error:', { name: err?.name, status: err?.status, message: (err?.message ?? '').slice(0, 200) });
+    return json({ error: 'Could not run match analyst right now. Try again shortly.' }, 502);
   }
 }

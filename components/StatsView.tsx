@@ -6,12 +6,10 @@ import { computeStats } from '@/lib/stats';
 import type { PnlGroup, PnlPoint } from '@/lib/stats';
 import { getCompetition } from '@/lib/registry';
 import { useApp } from '@/components/AppProvider';
-import { apiFetch } from '@/lib/apiFetch';
-import type { LossPostMortem } from '@/lib/gemini';
 import { activeMonitoredMatchKeys, analyzeLossGuard, DEFAULT_GUARD_PREFS, extractFacts, loadGuardPrefs, saveGuardPrefs } from '@/lib/lossGuard';
 import type { GuardPrefs } from '@/lib/lossGuard';
-import { CAUSE_LABELS, extractAuditableLegsFromPicks, loadLossLessons, mergeLesson, mergeLessonLists, saveLossLessons } from '@/lib/lossLessons';
-import type { LossLesson, LostLegCandidate } from '@/lib/lossLessons';
+import { CAUSE_LABELS, detectLessonPatterns, extractAuditableLegsFromPicks } from '@/lib/lossLessons';
+import type { LostLegCandidate } from '@/lib/lossLessons';
 import { Accordion, EmptyState, Notice, Stat } from '@/components/ui';
 
 type Rate = { n: number; rate: number };
@@ -107,31 +105,23 @@ function Rates({ rows, name }: { rows: Record<string, Rate>; name?: (k: string) 
 }
 
 export default function StatsView({ picks }: { picks: Pick[] }) {
-  const { monitored, sharedLessons, sharedResults, publishLessonToShared, notify } = useApp();
+  const {
+    monitored,
+    lessons,
+    sharedResults,
+    analystQueueStatus,
+    analyzeLegNow,
+    runAnalystSweep,
+    toggleLessonActive,
+    removeLesson,
+  } = useApp();
   const [guardPrefs, setGuardPrefs] = useState<GuardPrefs>(DEFAULT_GUARD_PREFS);
   const [memoryScope, setMemoryScope] = useState<'everyone' | 'you'>('everyone');
   const [auditTab, setAuditTab] = useState<'lost' | 'won'>('lost');
-  const [lessons, setLessons] = useState<LossLesson[]>([]);
   const [auditingId, setAuditingId] = useState<string>('');
-  const [auditError, setAuditError] = useState<string>('');
   useEffect(() => {
     setGuardPrefs(loadGuardPrefs());
-    setLessons(loadLossLessons());
   }, []);
-
-  useEffect(() => {
-    if (sharedLessons.length === 0) return;
-    setLessons((prev) => {
-      const merged = mergeLessonLists(prev, sharedLessons);
-      saveLossLessons(merged);
-      return merged;
-    });
-  }, [sharedLessons]);
-
-  const persistLessons = (next: LossLesson[]) => {
-    setLessons(next);
-    saveLossLessons(next);
-  };
 
   const auditableCandidates = useMemo(() => extractAuditableLegsFromPicks(picks), [picks]);
   const auditedIds = useMemo(() => new Set(lessons.map((l) => l.id)), [lessons]);
@@ -144,65 +134,12 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
     [auditableCandidates, auditedIds],
   );
   const unaudited = auditTab === 'won' ? unauditedWins : unauditedLosses;
+  const lessonPatterns = useMemo(() => detectLessonPatterns(lessons), [lessons]);
 
   const auditOne = async (c: LostLegCandidate): Promise<boolean> => {
     setAuditingId(c.id);
-    setAuditError('');
     try {
-      const compName = getCompetition(c.competitionId)?.name ?? c.competitionId.toUpperCase();
-      const res = await apiFetch('/api/loss-audit', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          outcome: c.outcome,
-          home: c.home,
-          away: c.away,
-          competitionName: compName,
-          market: c.market,
-          side: c.side,
-          line: c.line,
-          label: c.label,
-          modelProb: c.probability,
-          settledAt: c.settledAt,
-        }),
-      });
-      const data = (await res.json().catch(() => null)) as { audit?: LossPostMortem; error?: string } | null;
-      if (!res.ok || !data?.audit) {
-        setAuditError(data?.error || `Could not analyze this ${c.outcome === 'won' ? 'win' : 'loss'} right now.`);
-        return false;
-      }
-      const a = data.audit;
-      const incoming: LossLesson = {
-        id: c.id,
-        outcome: c.outcome,
-        home: c.home,
-        away: c.away,
-        match: c.match,
-        competitionId: c.competitionId,
-        market: c.market,
-        side: c.side,
-        ...(c.line !== undefined ? { line: c.line } : {}),
-        label: c.label,
-        summary: a.summary,
-        causeType: a.causeType,
-        hiddenFactors: a.hiddenFactors,
-        lesson: a.lesson,
-        appliesTo: a.appliesTo,
-        sources: a.sources,
-        checkedAt: a.checkedAt,
-        active: true,
-      };
-      setLessons((prev) => {
-        const next = mergeLesson(prev, incoming);
-        saveLossLessons(next);
-        return next;
-      });
-      void publishLessonToShared(incoming);
-      notify(`Saved ${c.outcome === 'won' ? 'win' : 'loss'} lesson for ${c.match}`);
-      return true;
-    } catch {
-      setAuditError('Network error while running AI match analyst.');
-      return false;
+      return await analyzeLegNow(c);
     } finally {
       setAuditingId('');
     }
@@ -211,17 +148,8 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
   const auditBatch = async () => {
     const targets = unaudited.slice(0, 3);
     for (const c of targets) {
-      const ok = await auditOne(c);
-      if (!ok) break;
+      await auditOne(c);
     }
-  };
-
-  const toggleLessonActive = (id: string) => {
-    persistLessons(lessons.map((l) => (l.id === id ? { ...l, active: !l.active } : l)));
-  };
-
-  const removeLesson = (id: string) => {
-    persistLessons(lessons.filter((l) => l.id !== id));
   };
 
   const updatePrefs = (next: GuardPrefs) => {
@@ -381,18 +309,61 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
               <span className="eyebrow" style={{ color: 'var(--muted)' }}>AI Win &amp; Loss Analyst (Shared Memory)</span>
               <span className="label">Checks match reports for both losses and wins — separating repeatable edges from luck — and pools lessons across all users into future Analyze &amp; Daily Slips runs.</span>
             </div>
-            {unaudited.length > 0 && (
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               <button
                 type="button"
-                className="btn secondary sm"
-                disabled={!!auditingId}
-                onClick={() => void auditBatch()}
+                className="btn ghost sm"
+                disabled={analystQueueStatus.running}
+                onClick={runAnalystSweep}
                 style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
               >
-                {auditingId ? 'Analyzing…' : `Analyze ${Math.min(3, unaudited.length)} ${auditTab === 'won' ? (Math.min(3, unaudited.length) === 1 ? 'win' : 'wins') : (Math.min(3, unaudited.length) === 1 ? 'loss' : 'losses')}`}
+                Recheck logs
               </button>
-            )}
+              {unaudited.length > 0 && (
+                <button
+                  type="button"
+                  className="btn secondary sm"
+                  disabled={!!auditingId}
+                  onClick={() => void auditBatch()}
+                  style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
+                >
+                  {auditingId ? 'Analyzing…' : `Analyze ${Math.min(3, unaudited.length)} ${auditTab === 'won' ? (Math.min(3, unaudited.length) === 1 ? 'win' : 'wins') : (Math.min(3, unaudited.length) === 1 ? 'loss' : 'losses')}`}
+                </button>
+              )}
+            </div>
           </div>
+
+          {analystQueueStatus.running && (
+            <div className="label" style={{ color: 'var(--accent)', fontWeight: 600 }}>
+              Auto-analyst running · Checking {analystQueueStatus.currentMatch}
+              {analystQueueStatus.remaining > 0 ? ` (${analystQueueStatus.remaining} left)` : ''}…
+            </div>
+          )}
+          {!analystQueueStatus.running && auditableCandidates.length > 0 && unauditedLosses.length === 0 && unauditedWins.length === 0 && (
+            <div className="label" style={{ color: 'var(--ok)', fontWeight: 600 }}>
+              All {auditableCandidates.length} settled legs are analyzed &amp; cached.
+            </div>
+          )}
+
+          {lessonPatterns.length > 0 && (
+            <div className="stack" style={{ gap: 6, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
+              <span className="eyebrow" style={{ color: 'var(--muted)' }}>Recurring patterns (3+ matches)</span>
+              {lessonPatterns.map((p) => (
+                <div key={p.key} className="stack" style={{ gap: 2 }}>
+                  <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span className={p.outcome === 'won' ? 'badge ok' : p.severity === 'strong' ? 'badge bad' : 'badge warn'} style={{ fontSize: 10, padding: '1px 7px' }}>
+                      {p.severity === 'strong' ? 'Strong pattern' : 'Early pattern'}
+                    </span>
+                    <span style={{ fontWeight: 700, fontSize: 13 }}>{p.title}</span>
+                  </div>
+                  <div className="label">{p.detail}</div>
+                  {p.sampleMatches.length > 0 && (
+                    <div className="label" style={{ color: 'var(--muted)' }}>e.g. {p.sampleMatches.join(', ')}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="row" style={{ gap: 6, flexWrap: 'wrap' }} role="tablist" aria-label="Audit outcome filter">
             <button
@@ -417,7 +388,10 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
             </button>
           </div>
 
-          {auditError && <Notice tone="warn">{auditError}</Notice>}
+          {analystQueueStatus.lastError && <Notice tone="warn">{analystQueueStatus.lastError}</Notice>}
+          {!analystQueueStatus.lastError && analystQueueStatus.lastNotice && (
+            <div className="label" style={{ color: 'var(--muted)' }}>{analystQueueStatus.lastNotice}</div>
+          )}
 
           {unaudited.length > 0 && (
             <div className="stack" style={{ gap: 6 }}>
