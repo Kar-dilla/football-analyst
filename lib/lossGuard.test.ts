@@ -69,7 +69,29 @@ test('pickFromMonitoredTicket encodes per-leg evidence and analyzeLossGuard dete
   assert.equal(report.repeatedMatches.length, 1);
   assert.equal(report.repeatedMatches[0].count, 2);
   assert.equal(report.repeatedMatches[0].lostCount, 2);
-  assert.ok(report.warnings.some((w) => w.kind === 'double_exposure' && w.severity === 'strong'));
+  assert.equal(report.repeatedMatches[0].sameScript, false);
+  assert.ok(report.warnings.some((w) => w.kind === 'double_exposure' && w.severity === 'note'));
+  assert.ok(!report.warnings.some((w) => w.kind === 'double_exposure' && w.severity === 'strong'));
+
+  // Low-overlap example: Under 5.5 goals + Home win should NOT be flagged same-script
+  const u55 = makeMon({ id: 'u55', home: 'Tamworth', away: 'Kidderminster', label: 'Under 5.5 goals', market: 'goals_ou', side: 'under', line: 5.5, probability: 0.91 });
+  const hw = makeMon({ id: 'hw', home: 'Tamworth', away: 'Kidderminster', label: 'Tamworth win', market: '1x2', side: '1', line: undefined, probability: 0.58 });
+  const tu = pickFromMonitoredTicket('tkU', 'Under', [u55], 'won', 1.1, 0.91, [formatTicketLegEvidence(u55, 'won')])!;
+  const th = pickFromMonitoredTicket('tkH', 'Home', [hw], 'lost', 1.7, 0.58, [formatTicketLegEvidence(hw, 'lost')])!;
+  const repLow = analyzeLossGuard([tu, th]);
+  assert.equal(repLow.repeatedMatches[0].sameScript, false);
+  assert.equal(repLow.warnings[0].severity, 'note');
+  assert.match(repLow.warnings[0].title, /Exposure note/i);
+
+  // Same-script example: BTTS Yes + Over 2.5 goals shares game script
+  const btts = makeMon({ id: 'bt', home: 'Team X', away: 'Team Y', label: 'BTTS Yes', market: 'btts', side: 'yes', line: undefined, probability: 0.65 });
+  const ov25 = makeMon({ id: 'ov', home: 'Team X', away: 'Team Y', label: 'Over 2.5 goals', market: 'goals_ou', side: 'over', line: 2.5, probability: 0.62 });
+  const tb = pickFromMonitoredTicket('tkB', 'BTTS', [btts], 'lost', 1.5, 0.65, [formatTicketLegEvidence(btts, 'lost')])!;
+  const to = pickFromMonitoredTicket('tkO', 'Over', [ov25], 'lost', 1.6, 0.62, [formatTicketLegEvidence(ov25, 'lost')])!;
+  const repSame = analyzeLossGuard([tb, to]);
+  assert.equal(repSame.repeatedMatches[0].sameScript, true);
+  assert.equal(repSame.warnings[0].severity, 'note');
+  assert.match(repSame.warnings[0].title, /Same-script/i);
 });
 
 test('analyzeLossGuard flags strong pattern (n>=8, gap<=-15pts) and early signal (n>=2, 0 wins)', () => {

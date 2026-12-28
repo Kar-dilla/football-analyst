@@ -1,9 +1,13 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { allCompetitions } from '@/lib/registry';
+import { allCompetitions, getCompetition } from '@/lib/registry';
 import { espnSlug } from '@/lib/espnSlug';
+import { activeMonitoredMatchKeys, analyzeLossGuard, DEFAULT_GUARD_PREFS, evaluateLegGuard, extractFacts, loadGuardPrefs } from '@/lib/lossGuard';
+import type { GuardPrefs } from '@/lib/lossGuard';
+import { selectRelevantLessons } from '@/lib/lossLessons';
+import { evaluatePreMatchAnomaly } from '@/lib/anomalyGuard';
 import {
   HARD_MAX_P,
   HARD_MIN_P,
@@ -197,11 +201,13 @@ function Pill({ active, onClick, disabled, children }: { active: boolean; onClic
 }
 
 export default function LiveSlips() {
-  const { addLeg, addMonitored, addMonitoredBatch, removeMonitored, removeMonitoredBatch, isMonitored, notify } = useApp();
+  const { addLeg, addMonitored, addMonitoredBatch, removeMonitored, removeMonitoredBatch, isMonitored, picks, monitored, lessons, sharedResults, notify } = useApp();
   const [scan, setScan] = useState<Scan | null>(cache?.scan ?? null);
   const [games, setGames] = useState<DailyLeg[]>(cache?.games ?? []);
   const [progress, setProgress] = useState<{ n: number; m: number; found: number } | null>(null);
   const [msg, setMsg] = useState('');
+  const [guardSkipMsg, setGuardSkipMsg] = useState('');
+  const [guardPrefs, setGuardPrefs] = useState<GuardPrefs>(DEFAULT_GUARD_PREFS);
   const [form, setForm] = useState<Form>(cache?.form ?? FORM0);
   const [manualOdds, setManualOdds] = useState<Record<string, number>>({});
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -212,7 +218,37 @@ export default function LiveSlips() {
   useEffect(() => {
     const s = loadSettings();
     setBankPrefs({ bankroll: s.bankroll, unitSize: s.unitSize });
+    setGuardPrefs(loadGuardPrefs());
   }, []);
+  const guardReport = useMemo(() => {
+    const ownKeys = new Set(extractFacts(picks).map((f) => `${f.matchKey}|${f.market}|${f.side}|${f.line ?? ''}`));
+    const extra = sharedResults.filter((f) => !ownKeys.has(`${f.matchKey}|${f.market}|${f.side}|${f.line ?? ''}`));
+    return analyzeLossGuard(picks, monitored, (id) => getCompetition(id)?.name ?? id.toUpperCase(), extra);
+  }, [picks, monitored, sharedResults]);
+  const activeMonKeys = useMemo(() => activeMonitoredMatchKeys(monitored), [monitored]);
+  const filterLiveGuard = (ls: DailyLeg[]): { kept: DailyLeg[]; skipped: number; reasons: string[] } => {
+    const kept: DailyLeg[] = [];
+    const counts = new Map<string, number>();
+    let skipped = 0;
+    for (const l of ls) {
+      const ev = evaluateLegGuard(l, guardReport, guardPrefs, activeMonKeys);
+      if (ev.blocked) {
+        skipped++;
+        const r = ev.reason ?? 'Loss Guard';
+        counts.set(r, (counts.get(r) ?? 0) + 1);
+        continue;
+      }
+      const an = evaluatePreMatchAnomaly(l, null, lessons);
+      if (an.severe) {
+        skipped++;
+        const r = an.reasons[0] ?? 'Repeat anomalous swings';
+        counts.set(r, (counts.get(r) ?? 0) + 1);
+        continue;
+      }
+      kept.push(l);
+    }
+    return { kept, skipped, reasons: Array.from(counts.entries()).map(([r, n]) => `${r} (${n})`) };
+  };
   const [now, setNow] = useState(() => Date.now());
   const cancelled = useRef(false);
   const ctl = useRef<AbortController | null>(null);
@@ -363,8 +399,10 @@ export default function LiveSlips() {
     setProgress(null);
     if (cancelled.current) { setMsg('Scan cancelled. Showing the previous result.'); return; }
     const allLegs = attachManual(Array.from(merged.values()), manualOdds);
-    const active = form.skipNoLiveStats ? allLegs.filter((l) => l.liveQuality !== 'none') : allLegs;
-    const next: Scan = { slips: buildSlips(active, f), legs: active.length, builtAt: Date.now(), filters: f, scanned: f, used };
+    const statFiltered = form.skipNoLiveStats ? allLegs.filter((l) => l.liveQuality !== 'none') : allLegs;
+    const guarded = filterLiveGuard(statFiltered);
+    setGuardSkipMsg(guarded.skipped > 0 ? `Guard skipped ${guarded.skipped} live ${guarded.skipped === 1 ? 'leg' : 'legs'}: ${guarded.reasons.join(' · ')}` : '');
+    const next: Scan = { slips: buildSlips(guarded.kept, f), legs: guarded.kept.length, builtAt: Date.now(), filters: f, scanned: f, used };
     saveStored(LIVE_KEY, remember({ builtAt: next.builtAt, scan: next, games: allLegs }));
     setScan(next);
     setGames(allLegs);
@@ -383,10 +421,12 @@ export default function LiveSlips() {
       ((p.lo <= w.minMin && p.hi >= w.maxMin) || l.minute === undefined || (l.minute >= p.lo && l.minute <= p.hi)) &&
       (!form.skipNoLiveStats || l.liveQuality !== 'none');
     const filtered = attachManual(games.filter(keep), manualOdds);
-    const next: Scan = { ...scan, slips: buildSlips(filtered, p.f), legs: filtered.length, filters: p.f };
+    const guarded = filterLiveGuard(filtered);
+    setGuardSkipMsg(guarded.skipped > 0 ? `Guard skipped ${guarded.skipped} live ${guarded.skipped === 1 ? 'leg' : 'legs'}: ${guarded.reasons.join(' · ')}` : '');
+    const next: Scan = { ...scan, slips: buildSlips(guarded.kept, p.f), legs: guarded.kept.length, filters: p.f };
     saveStored(LIVE_KEY, remember({ scan: next }));
     setScan(next);
-    setMsg(`Rebuilt from ${filtered.length} matching live ${filtered.length === 1 ? 'leg' : 'legs'}.`);
+    setMsg(`Rebuilt from ${guarded.kept.length} matching live ${guarded.kept.length === 1 ? 'leg' : 'legs'}.`);
   }
 
   function switchRankMode(mode: RankMode) {
@@ -721,6 +761,7 @@ export default function LiveSlips() {
 
       {progress && <div className="muted">Scanning {progress.n} of {progress.m} leagues… {progress.found} live matches found</div>}
       {msg && <Notice tone="info">{msg}</Notice>}
+      {guardSkipMsg && <Notice tone="warn">{guardSkipMsg}</Notice>}
       {scan && scan.legs === 0 && <EmptyState title="No live games with qualifying picks right now." body="Try expanding the minute window (e.g. 1'–90') or lowering Min %." />}
 
       {scan && scan.legs > 0 && (() => {
@@ -862,6 +903,16 @@ export default function LiveSlips() {
                           <span className="label">{l.match}</span>
                           {liveMetaBadges(l)}
                           {outcomeBadge(l, watching)}
+                          {(() => {
+                            const hint = selectRelevantLessons(lessons, { home: l.home, away: l.away, competitionId: l.competitionId, market: l.market }, 1)[0];
+                            if (!hint) return null;
+                            const isWin = hint.startsWith('[WIN');
+                            return (
+                              <span className={isWin ? 'badge ok' : 'badge warn'} style={{ fontSize: 10, padding: '1px 6px' }} title={hint}>
+                                {isWin ? 'Edge note' : 'Lesson note'}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <div style={{ fontWeight: 700, overflowWrap: 'anywhere' }}>{l.label}</div>
                         {l.minute !== undefined && <div className="label">min {l.minute}{l.score ? `, ${l.score}` : ''}</div>}

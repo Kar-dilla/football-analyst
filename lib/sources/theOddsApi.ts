@@ -47,6 +47,9 @@ interface EventItem {
 }
 
 const quotaMap = new Map<string, number>();
+const priceSnapshots = new Map<string, { prob: number; odd: number; at: number }>();
+const SNAPSHOT_TTL_MS = 24 * 3_600_000;
+const MAX_SNAPSHOTS = 1000;
 let remainingCredits: number | null = null;
 
 function canSpend(): boolean {
@@ -193,19 +196,46 @@ function extractPrice(ev: EventItem, req: PriceReq): Price | null {
   const clean = quotes.length >= 3 ? quotes.filter((q) => q.odd <= med * 1.8 && q.odd >= med * 0.55) : quotes;
   const pool = clean.length > 0 ? clean : quotes;
   const best = pool.reduce((a, b) => (b.odd > a.odd ? b : a));
+  const medOdd = medianOf(pool.map((q) => q.odd));
+  const minOdd = Math.min(...pool.map((q) => q.odd));
+  const maxOdd = Math.max(...pool.map((q) => q.odd));
+  const dispersionPct = pool.length >= 2 && medOdd > 0 ? Math.round(((maxOdd - minOdd) / medOdd) * 1000) / 10 : undefined;
+
   const medFairProb = devigProbs.length > 0 ? medianOf(devigProbs) : null;
   const devigOdd = medFairProb && medFairProb > 0.01 && medFairProb < 0.99
     ? Math.round((1 / medFairProb) * 100) / 100
     : undefined;
   const marginPct = margins.length > 0 ? Math.round(medianOf(margins) * 10) / 10 : undefined;
 
+  let probShiftPts: number | undefined;
+  let prevDevigOdd: number | undefined;
+  if (medFairProb !== null && devigOdd !== undefined && ev.id) {
+    const snapKey = `${ev.id}|${market}|${side}|${line ?? ''}`;
+    const now = Date.now();
+    const prev = priceSnapshots.get(snapKey);
+    if (prev && now - prev.at <= SNAPSHOT_TTL_MS && now - prev.at >= 5 * 60_000) {
+      probShiftPts = Math.round((medFairProb - prev.prob) * 1000) / 10;
+      prevDevigOdd = prev.odd;
+    }
+    if (!prev || now - prev.at >= 30 * 60_000) {
+      if (priceSnapshots.size >= MAX_SNAPSHOTS) {
+        const oldest = priceSnapshots.keys().next().value;
+        if (oldest) priceSnapshots.delete(oldest);
+      }
+      priceSnapshots.set(snapKey, { prob: medFairProb, odd: devigOdd, at: now });
+    }
+  }
+
   return {
     odd: Math.round(best.odd * 100) / 100,
     book: best.book,
-    median: Math.round(medianOf(pool.map((q) => q.odd)) * 100) / 100,
+    median: Math.round(medOdd * 100) / 100,
     books: pool.length,
     ...(devigOdd !== undefined ? { devigOdd } : {}),
     ...(marginPct !== undefined ? { marginPct } : {}),
+    ...(dispersionPct !== undefined ? { dispersionPct } : {}),
+    ...(probShiftPts !== undefined ? { probShiftPts } : {}),
+    ...(prevDevigOdd !== undefined ? { prevDevigOdd } : {}),
   };
 }
 

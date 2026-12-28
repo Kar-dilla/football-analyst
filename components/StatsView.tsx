@@ -220,11 +220,14 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
                 You
               </button>
             </div>
-            {guard.warnings.length > 0 && (
-              <span className="badge warn" style={{ fontSize: 11, padding: '2px 8px' }}>
-                {guard.warnings.length} {guard.warnings.length === 1 ? 'pattern' : 'patterns'}
-              </span>
-            )}
+            {(() => {
+              const leakCount = guard.warnings.filter((w) => w.actionable).length;
+              return leakCount > 0 ? (
+                <span className="badge warn" style={{ fontSize: 11, padding: '2px 8px' }}>
+                  {leakCount} {leakCount === 1 ? 'pattern' : 'patterns'}
+                </span>
+              ) : null;
+            })()}
           </div>
         </div>
 
@@ -268,8 +271,11 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
                 <div key={w.key} className="stack" style={{ gap: 4, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
                   <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <span className={w.severity === 'strong' ? 'badge bad' : 'badge warn'} style={{ fontSize: 10, padding: '1px 7px' }}>
-                        {w.severity === 'strong' ? 'Strong pattern' : 'Early signal'}
+                      <span
+                        className={w.severity === 'strong' ? 'badge bad' : w.severity === 'early' ? 'badge warn' : 'badge'}
+                        style={{ fontSize: 10, padding: '1px 7px' }}
+                      >
+                        {w.severity === 'strong' ? 'Strong pattern' : w.severity === 'early' ? 'Early signal' : 'Exposure note'}
                       </span>
                       <span style={{ fontWeight: 700, fontSize: 14 }}>{w.title}</span>
                     </div>
@@ -307,7 +313,7 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <div className="stack" style={{ gap: 2 }}>
               <span className="eyebrow" style={{ color: 'var(--muted)' }}>AI Win &amp; Loss Analyst (Shared Memory)</span>
-              <span className="label">Checks match reports for both losses and wins — separating repeatable edges from luck — and pools lessons across all users into future Analyze &amp; Daily Slips runs.</span>
+              <span className="label">Checks match reports for both losses and wins (pre-match &amp; live) — separating repeatable edges from luck — and pools lessons across all users into Analyze, Daily Slips &amp; Live Slips.</span>
             </div>
             <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               <button

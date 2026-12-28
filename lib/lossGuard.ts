@@ -34,7 +34,7 @@ export interface SettledLegFact {
 export interface GuardWarning {
   key: string;
   kind: 'market_side' | 'league_market' | 'double_exposure';
-  severity: 'strong' | 'early';
+  severity: 'strong' | 'early' | 'note';
   title: string;
   detail: string;
   n: number;
@@ -46,12 +46,22 @@ export interface GuardWarning {
   actionable: boolean;
 }
 
+export interface RepeatedMatchInfo {
+  matchKey: string;
+  matchLabel: string;
+  count: number;
+  lostCount: number;
+  wonCount: number;
+  sameScript: boolean;
+  options: string[];
+}
+
 export interface LossGuardReport {
   totalLegs: number;
   warnings: GuardWarning[];
   strongKeys: string[];
   earlyKeys: string[];
-  repeatedMatches: Array<{ matchKey: string; matchLabel: string; count: number; lostCount: number }>;
+  repeatedMatches: RepeatedMatchInfo[];
 }
 
 const MARKET_NAMES: Record<string, string> = {
@@ -280,31 +290,81 @@ export function analyzeLossGuard(
     });
   }
 
-  // 3. Same-match double exposure across 2+ different tickets (active monitored + settled tickets)
-  const exposure = new Map<string, { label: string; sources: Set<string>; lostCount: number }>();
-  const addExp = (matchKey: string, label: string, sourceId: string, isLost: boolean) => {
+  // 3. Same-match multi-ticket exposure (classified by option overlap, never falsely labeled a Strong leak)
+  const exposure = new Map<
+    string,
+    { label: string; sources: Set<string>; lostCount: number; wonCount: number; opts: Array<{ market: string; side: string; line?: number; text: string }> }
+  >();
+  const formatOpt = (market: string, side: string, line?: number): string => {
+    const m = MARKET_NAMES[market] ?? market;
+    const s = SIDE_NAMES[side] ?? side;
+    if (!market) return '';
+    return line !== undefined ? `${s} ${line} ${m.toLowerCase()}` : `${m} · ${s}`;
+  };
+  const isSameScriptPair = (
+    a: { market: string; side: string; line?: number },
+    b: { market: string; side: string; line?: number },
+  ): boolean => {
+    if (!a.market || !b.market) return false;
+    if (a.market === b.market && a.side === b.side) return true;
+    const resultFamily = new Set(['1x2', 'double_chance', 'handicap', 'fh_double_chance', 'sh_double_chance']);
+    const goalFamily = new Set(['goals_ou', 'btts', 'home_goals_ou', 'away_goals_ou', 'fh_goals_ou', 'sh_goals_ou']);
+    // Under high total (e.g. Under 5.5) + Home win are low-overlap, NOT tightly same-script.
+    if (
+      (a.market === 'goals_ou' && a.side === 'under' && (a.line ?? 0) >= 4.5 && resultFamily.has(b.market)) ||
+      (b.market === 'goals_ou' && b.side === 'under' && (b.line ?? 0) >= 4.5 && resultFamily.has(a.market))
+    ) {
+      return false;
+    }
+    if (a.market === 'btts' && b.market === 'goals_ou' && a.side === 'yes' && b.side === 'over') return true;
+    if (b.market === 'btts' && a.market === 'goals_ou' && b.side === 'yes' && a.side === 'over') return true;
+    if (a.market === 'btts' && b.market === 'goals_ou' && a.side === 'no' && b.side === 'under') return true;
+    if (b.market === 'btts' && a.market === 'goals_ou' && b.side === 'no' && a.side === 'under') return true;
+    if (resultFamily.has(a.market) && resultFamily.has(b.market)) return true;
+    if (goalFamily.has(a.market) && goalFamily.has(b.market) && a.side === b.side) return true;
+    return false;
+  };
+  const addExp = (
+    matchKey: string,
+    label: string,
+    sourceId: string,
+    status: 'won' | 'lost' | 'pending',
+    opt?: { market: string; side: string; line?: number },
+  ) => {
     if (!matchKey) return;
-    const cur = exposure.get(matchKey) ?? { label, sources: new Set<string>(), lostCount: 0 };
+    const cur = exposure.get(matchKey) ?? { label, sources: new Set<string>(), lostCount: 0, wonCount: 0, opts: [] };
     if (!cur.sources.has(sourceId)) {
       cur.sources.add(sourceId);
-      if (isLost) cur.lostCount++;
+      if (status === 'lost') cur.lostCount++;
+      else if (status === 'won') cur.wonCount++;
+      if (opt && opt.market) {
+        cur.opts.push({ ...opt, text: formatOpt(opt.market, opt.side, opt.line) });
+      }
     }
     exposure.set(matchKey, cur);
   };
   for (const g of monitored) {
     const src = g.ticketId ? `mon-tk:${g.ticketId}` : `mon:${g.id}`;
-    addExp(matchKeyOf(g.home, g.away), g.match || `${g.home} vs ${g.away}`, src, false);
+    addExp(matchKeyOf(g.home, g.away), g.match || `${g.home} vs ${g.away}`, src, 'pending', {
+      market: g.market || '',
+      side: g.side || '',
+      ...(typeof g.line === 'number' ? { line: g.line } : {}),
+    });
   }
   for (const p of picks) {
     if (p.analysis.base.method !== 'monitor-ticket') continue;
-    const isLost = p.result === 'lost';
+    const status: 'won' | 'lost' | 'pending' = p.result === 'lost' ? 'lost' : p.result === 'won' ? 'won' : 'pending';
     const ev = p.analysis.evidence ?? [];
     let foundStructured = false;
     for (const line of ev) {
       const parsed = parseTicketLegEvidence(line, p.id);
       if (parsed) {
         foundStructured = true;
-        addExp(parsed.matchKey, parsed.matchLabel, `log-tk:${p.id}`, parsed.result === 'lost');
+        addExp(parsed.matchKey, parsed.matchLabel, `log-tk:${p.id}`, parsed.result, {
+          market: parsed.market,
+          side: parsed.side,
+          ...(typeof parsed.line === 'number' ? { line: parsed.line } : {}),
+        });
       }
     }
     if (!foundStructured) {
@@ -312,36 +372,62 @@ export function analyzeLossGuard(
         const matchPart = drv.split(':')[0]?.trim() ?? '';
         const pair = matchPart.split(/\s+vs\.?\s+/i);
         if (pair.length === 2) {
-          addExp(matchKeyOf(pair[0], pair[1]), matchPart, `log-tk:${p.id}`, isLost);
+          addExp(matchKeyOf(pair[0], pair[1]), matchPart, `log-tk:${p.id}`, status);
         }
       }
     }
   }
 
-  const repeatedMatches: LossGuardReport['repeatedMatches'] = [];
+  const repeatedMatches: RepeatedMatchInfo[] = [];
   for (const [mk, info] of exposure.entries()) {
     if (info.sources.size >= 2) {
-      repeatedMatches.push({ matchKey: mk, matchLabel: info.label, count: info.sources.size, lostCount: info.lostCount });
+      let sameScript = false;
+      for (let i = 0; i < info.opts.length && !sameScript; i++) {
+        for (let j = i + 1; j < info.opts.length; j++) {
+          if (isSameScriptPair(info.opts[i], info.opts[j])) {
+            sameScript = true;
+            break;
+          }
+        }
+      }
+      const uniqueOpts = Array.from(new Set(info.opts.map((o) => o.text).filter(Boolean))).slice(0, 4);
+      repeatedMatches.push({
+        matchKey: mk,
+        matchLabel: info.label,
+        count: info.sources.size,
+        lostCount: info.lostCount,
+        wonCount: info.wonCount,
+        sameScript,
+        options: uniqueOpts,
+      });
     }
   }
-  repeatedMatches.sort((a, b) => b.lostCount - a.lostCount || b.count - a.count);
+  repeatedMatches.sort((a, b) => Number(b.sameScript) - Number(a.sameScript) || b.lostCount - a.lostCount || b.count - a.count);
   if (repeatedMatches.length > 0) {
     const top = repeatedMatches[0];
+    const sameScriptMatches = repeatedMatches.filter((x) => x.sameScript).length;
+    const isMultiMatchRisk = sameScriptMatches >= 2 || repeatedMatches.length >= 3;
+    const recordText = top.wonCount + top.lostCount > 0 ? ` (${top.wonCount}W-${top.lostCount}L)` : '';
+    const optText = top.options.length > 0 ? ` Options: ${top.options.join(', ')}.` : '';
+    const overlapNote = top.sameScript
+      ? ' Same-script options share the same game outcome — one upset can sink both.'
+      : ' Different options lower direct overlap, though stake is still concentrated on one match.';
     warnings.push({
       key: 'exposure:multi-ticket',
       kind: 'double_exposure',
-      severity: repeatedMatches.some((x) => x.lostCount >= 2) ? 'strong' : 'early',
-      title: `Same match in multiple tickets`,
-      detail: `${top.matchLabel} appeared in ${top.count} tickets${top.lostCount ? ` (${top.lostCount} lost)` : ''}. Keep one match per ticket group so one upset cannot sink two slips.`,
+      severity: isMultiMatchRisk ? 'early' : 'note',
+      title: top.sameScript ? 'Same-script match overlap' : 'Ticket exposure note',
+      detail: `${top.matchLabel} appeared in ${top.count} tickets${recordText}.${optText}${overlapNote}`,
       n: top.count,
-      won: 0,
+      won: top.wonCount,
       lost: top.lostCount,
       actionable: false,
     });
   }
 
+  const sevRank: Record<GuardWarning['severity'], number> = { strong: 0, early: 1, note: 2 };
   warnings.sort((a, b) => {
-    if (a.severity !== b.severity) return a.severity === 'strong' ? -1 : 1;
+    if (a.severity !== b.severity) return sevRank[a.severity] - sevRank[b.severity];
     return (a.gap ?? 0) - (b.gap ?? 0) || b.lost - a.lost;
   });
 

@@ -7,9 +7,11 @@ import { allCompetitions, getCompetition } from '@/lib/registry';
 import { espnSlug } from '@/lib/espnSlug';
 import { ALL_MARKETS, DEFAULT_EST_MARGIN, HARD_DRAW_MAX, HARD_DRAW_MIN, HARD_MAX_P, HARD_MIN_P, MAX_LEGS_LIMIT, MAX_WINDOW_MS, OU_MARKETS, bookOddOf, buildDrawSlips, buildSlips, confidenceOf, evOf, matchesOuSide, normalizeFilters, topSinglesOf, windowOffsets } from '@/lib/dailySlips';
 import type { DailyFilters, DailyLeg, DailySlip, OuSide, RankMode } from '@/lib/dailySlips';
-import { activeMonitoredMatchKeys, analyzeLossGuard, DEFAULT_GUARD_PREFS, evaluateLegGuard, loadGuardPrefs } from '@/lib/lossGuard';
+import { DEFAULT_ANOMALY_PREFS, evaluatePreMatchAnomaly, loadAnomalyPrefs, saveAnomalyPrefs } from '@/lib/anomalyGuard';
+import type { AnomalyPrefs } from '@/lib/anomalyGuard';
+import { activeMonitoredMatchKeys, analyzeLossGuard, DEFAULT_GUARD_PREFS, evaluateLegGuard, extractFacts, loadGuardPrefs } from '@/lib/lossGuard';
 import type { GuardPrefs } from '@/lib/lossGuard';
-import { loadLossLessons, selectRelevantLessons } from '@/lib/lossLessons';
+import { selectRelevantLessons } from '@/lib/lossLessons';
 import type { SlipLeg } from '@/lib/slip';
 import { useApp } from '@/components/AppProvider';
 import { apiFetch } from '@/lib/apiFetch';
@@ -148,7 +150,7 @@ const GRID2 = { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))
 const FILTER_LABEL = { fontSize: 11, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--muted)' } as const;
 
 export default function DailySlips() {
-  const { addLeg, addMonitored, addMonitoredBatch, removeMonitored, removeMonitoredBatch, isMonitored, picks, monitored, notify } = useApp();
+  const { addLeg, addMonitored, addMonitoredBatch, removeMonitored, removeMonitoredBatch, isMonitored, picks, monitored, lessons, sharedResults, notify } = useApp();
   const [scan, setScan] = useState<Scan | null>(cache?.scan ?? null);
   const [saved, setSaved] = useState<{ legs: DailyLeg[]; draws: DailyLeg[] }>({ legs: cache?.games ?? [], draws: cache?.drawGames ?? [] });
   const [progress, setProgress] = useState<{ n: number; m: number; found: number; d: number; k: number } | null>(null);
@@ -156,6 +158,7 @@ export default function DailySlips() {
   const [msg, setMsg] = useState('');
   const [guardSkipMsg, setGuardSkipMsg] = useState('');
   const [guardPrefs, setGuardPrefs] = useState<GuardPrefs>(DEFAULT_GUARD_PREFS);
+  const [anomalyPrefs, setAnomalyPrefs] = useState<AnomalyPrefs>(DEFAULT_ANOMALY_PREFS);
   const [form, setForm] = useState<Form>(cache?.form ?? FORM0);
   const [prices, setPrices] = useState<Record<string, Price | null>>({});
   const [manualOdds, setManualOdds] = useState<Record<string, number>>({});
@@ -167,13 +170,19 @@ export default function DailySlips() {
     const s = loadSettings();
     setBankPrefs({ bankroll: s.bankroll, unitSize: s.unitSize });
     setGuardPrefs(loadGuardPrefs());
+    setAnomalyPrefs(loadAnomalyPrefs());
   }, []);
-  const guardReport = useMemo(
-    () => analyzeLossGuard(picks, monitored, (id) => getCompetition(id)?.name ?? id.toUpperCase()),
-    [picks, monitored],
-  );
+  const guardReport = useMemo(() => {
+    const ownKeys = new Set(extractFacts(picks).map((f) => `${f.matchKey}|${f.market}|${f.side}|${f.line ?? ''}`));
+    const extra = sharedResults.filter((f) => !ownKeys.has(`${f.matchKey}|${f.market}|${f.side}|${f.line ?? ''}`));
+    return analyzeLossGuard(picks, monitored, (id) => getCompetition(id)?.name ?? id.toUpperCase(), extra);
+  }, [picks, monitored, sharedResults]);
   const activeMonKeys = useMemo(() => activeMonitoredMatchKeys(monitored), [monitored]);
-  const filterByGuard = (ls: DailyLeg[]): { kept: DailyLeg[]; skipped: number; reasons: string[] } => {
+  const filterByGuard = (
+    ls: DailyLeg[],
+    priceMap: Record<string, Price | null> = prices,
+    anomOn: boolean = anomalyPrefs.enabled,
+  ): { kept: DailyLeg[]; skipped: number; reasons: string[] } => {
     const kept: DailyLeg[] = [];
     const reasonCounts = new Map<string, number>();
     let skipped = 0;
@@ -183,12 +192,34 @@ export default function DailySlips() {
         skipped++;
         const r = ev.reason ?? 'Loss Guard';
         reasonCounts.set(r, (reasonCounts.get(r) ?? 0) + 1);
-      } else {
-        kept.push(l);
+        continue;
       }
+      if (anomOn) {
+        const an = evaluatePreMatchAnomaly(l, priceMap[priceKey(l)], lessons);
+        if (an.severe) {
+          skipped++;
+          const r = an.reasons[0] ?? 'Pre-match anomaly';
+          reasonCounts.set(r, (reasonCounts.get(r) ?? 0) + 1);
+          continue;
+        }
+      }
+      kept.push(l);
     }
     const reasons = Array.from(reasonCounts.entries()).map(([r, n]) => `${r} (${n})`);
     return { kept, skipped, reasons };
+  };
+  const toggleAnomalyGuard = () => {
+    const next: AnomalyPrefs = { enabled: !anomalyPrefs.enabled };
+    setAnomalyPrefs(next);
+    saveAnomalyPrefs(next);
+    if (scan && saved.legs.length > 0) {
+      const updatedRaw = attachBookOdds(saved.legs, prices, manualOdds);
+      const guarded = filterByGuard(updatedRaw, prices, next.enabled);
+      setGuardSkipMsg(guarded.skipped > 0 ? `Guard skipped ${guarded.skipped} ${guarded.skipped === 1 ? 'leg' : 'legs'}: ${guarded.reasons.join(' · ')}` : '');
+      const rebuilt: Scan = { ...scan, slips: buildSlips(guarded.kept, scan.filters), legs: guarded.kept.length };
+      saveStored(DAILY_KEY, remember({ scan: rebuilt, games: updatedRaw }));
+      setScan(rebuilt);
+    }
   };
   const [checkingResults, setCheckingResults] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -610,7 +641,7 @@ export default function DailySlips() {
       const newsShortlist = orderByPriority(workingLegs).slice(0, 12);
       try {
         ctl.current = new AbortController();
-        const priorLessons = selectRelevantLessons(loadLossLessons(), { markets: f.markets }, 6);
+        const priorLessons = selectRelevantLessons(lessons, { markets: f.markets }, 6);
         const nr = await apiFetch('/api/daily-news', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -677,8 +708,8 @@ export default function DailySlips() {
 
     // Stage 4: Apply Loss Guard + active-Monitor match deduplication, then build and show final slips.
     const legsAll = attachBookOdds(workingLegs, mergedPrices, manualOdds);
-    const guarded = filterByGuard(legsAll);
-    setGuardSkipMsg(guarded.skipped > 0 ? `Loss Guard skipped ${guarded.skipped} ${guarded.skipped === 1 ? 'leg' : 'legs'}: ${guarded.reasons.join(' · ')}` : '');
+    const guarded = filterByGuard(legsAll, mergedPrices, anomalyPrefs.enabled);
+    setGuardSkipMsg(guarded.skipped > 0 ? `Guard skipped ${guarded.skipped} ${guarded.skipped === 1 ? 'leg' : 'legs'}: ${guarded.reasons.join(' · ')}` : '');
     const next: Scan = { slips: buildSlips(guarded.kept, f), legs: guarded.kept.length, games, builtAt: Date.now(), filters: f, drawSlips: f.includeDraws ? buildDrawSlips(drawLegs, f) : [], draws: drawLegs.length, scanned: f };
     saveStored(DAILY_KEY, remember({ builtAt: next.builtAt, scan: next, games: legsAll, drawGames: drawLegs }));
     setScan(next);
@@ -712,8 +743,8 @@ export default function DailySlips() {
       return marketOk && sideOk && leagueOk && oddsOk;
     };
     const filteredRaw = attachBookOdds(saved.legs.filter(keep), prices, manualOdds);
-    const guarded = filterByGuard(filteredRaw);
-    setGuardSkipMsg(guarded.skipped > 0 ? `Loss Guard skipped ${guarded.skipped} ${guarded.skipped === 1 ? 'leg' : 'legs'}: ${guarded.reasons.join(' · ')}` : '');
+    const guarded = filterByGuard(filteredRaw, prices, anomalyPrefs.enabled);
+    setGuardSkipMsg(guarded.skipped > 0 ? `Guard skipped ${guarded.skipped} ${guarded.skipped === 1 ? 'leg' : 'legs'}: ${guarded.reasons.join(' · ')}` : '');
     const next: Scan = { ...scan, slips: buildSlips(guarded.kept, f), legs: guarded.kept.length, filters: f, drawSlips: f.includeDraws ? buildDrawSlips(saved.draws, f) : [] };
     saveStored(DAILY_KEY, remember({ scan: next, games: attachBookOdds(saved.legs, prices, manualOdds) }));
     setScan(next);
@@ -972,6 +1003,15 @@ export default function DailySlips() {
             {checkingResults ? 'Checking…' : 'Check results'}
           </button>
         )}
+        <button
+          type="button"
+          className={anomalyPrefs.enabled ? 'btn secondary sm' : 'btn ghost sm'}
+          aria-pressed={anomalyPrefs.enabled}
+          onClick={toggleAnomalyGuard}
+          style={{ minHeight: 34, padding: '0 10px', fontSize: 12 }}
+        >
+          {anomalyPrefs.enabled ? 'Anomaly guard: on' : 'Anomaly guard: off'}
+        </button>
         {(progress || refining) && <button type="button" className="btn ghost" onClick={cancel}>Cancel</button>}
       </div>
       {progress && <div className="muted">Step 1 of 3 · Scanning {progress.n} of {progress.m} leagues{progress.k > 1 ? `, day ${progress.d} of ${progress.k}` : ''}... {progress.found} matches found</div>}
@@ -1149,10 +1189,12 @@ export default function DailySlips() {
                           {outcomeBadge(l, isTicketMonitored(`Target ~${s.target}`, s.legs))}
                           {(() => {
                             const ev = evaluateLegGuard(l, guardReport, guardPrefs, activeMonKeys);
-                            if (ev.blocked || ev.warnings.length === 0) return null;
+                            const an = anomalyPrefs.enabled ? evaluatePreMatchAnomaly(l, prices[pk], lessons) : null;
+                            const tags = [...(ev.blocked ? [] : ev.warnings), ...(an && !an.severe ? an.tags : [])];
+                            if (tags.length === 0) return null;
                             return (
-                              <span className="badge warn" style={{ fontSize: 10, padding: '1px 6px' }} title={ev.warnings.join(' · ')}>
-                                {ev.warnings[0]}
+                              <span className="badge warn" style={{ fontSize: 10, padding: '1px 6px' }} title={[...ev.warnings, ...(an?.reasons ?? [])].join(' · ')}>
+                                {tags[0]}
                               </span>
                             );
                           })()}
