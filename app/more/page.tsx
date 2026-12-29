@@ -1,21 +1,31 @@
 'use client';
 
+import Link from 'next/link';
 import AccountPanel from '@/components/AccountPanel';
-import Slip from '@/components/Slip';
 import Coverage from '@/components/Coverage';
 import { useApp } from '@/components/AppProvider';
 import { Notice, PageHeader, Section } from '@/components/ui';
 
 export default function MorePage() {
-  const { slip, removeLeg, clearSlip } = useApp();
+  const { slip } = useApp();
   return (
     <main>
-      <PageHeader eyebrow="More" title="Account, slip &amp; info" />
+      <PageHeader eyebrow="More" title="Account &amp; info" />
+      <div className="card row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+        <div className="stack" style={{ gap: 2 }}>
+          <span style={{ fontWeight: 700, fontSize: 15 }}>My slip</span>
+          <span className="label">
+            {slip.length > 0
+              ? `${slip.length} ${slip.length === 1 ? 'pick' : 'picks'} ready to copy & book`
+              : 'Find and copy your picks in Slips'}
+          </span>
+        </div>
+        <Link href="/slips?tab=my" className="btn secondary sm" style={{ textDecoration: 'none', flex: 'none' }}>
+          Open slip
+        </Link>
+      </div>
       <Section title="Account">
         <AccountPanel />
-      </Section>
-      <Section title="Slip">
-        <Slip legs={slip} onRemove={removeLeg} onClear={clearSlip} />
       </Section>
       <Section title="Data coverage">
         <Coverage />

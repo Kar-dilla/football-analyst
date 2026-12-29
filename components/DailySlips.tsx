@@ -389,7 +389,7 @@ export default function DailySlips() {
       notify('Monitor list is full (100 legs)');
       return;
     }
-    notify('Added to Monitor — track in Slips → Monitor');
+    notify('Saved — track results in Slips → Saved');
     void apiFetch('/api/results', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -457,7 +457,7 @@ export default function DailySlips() {
         onClick={() => toggleMonitorTicket(title, legs, ticketOdds, ticketProb)}
         style={{ flex: 1, minWidth: 160 }}
       >
-        {watching ? 'Monitoring ticket (remove)' : 'Add and monitor ticket'}
+        {watching ? 'Saved (remove)' : 'Save & watch'}
       </button>
     );
   }
@@ -535,7 +535,7 @@ export default function DailySlips() {
 
   function addSingle(l: DailyLeg) {
     addLeg({ id: `daily-${l.competitionId}-${l.home}-${l.away}-${l.label}`, match: l.match, label: l.label, probability: l.probability } as SlipLeg);
-    setMsg(`Added ${l.label} (${l.match}) to your slip.`);
+    notify(`Added ${l.label} to Slips → My slip`);
   }
 
   // Checks the form and returns the filters for a scan or a rebuild; null (with a message) when something is wrong.
@@ -782,7 +782,22 @@ export default function DailySlips() {
     for (const l of s.legs) {
       addLeg({ id: `daily-${l.competitionId}-${l.home}-${l.away}-${l.label}`, match: l.match, label: l.label, probability: l.probability } as SlipLeg);
     }
-    setMsg(`Added ${s.legs.length} ${s.legs.length === 1 ? 'leg' : 'legs'} to your slip.`);
+    notify(`Added ${s.legs.length} ${s.legs.length === 1 ? 'leg' : 'legs'} to Slips → My slip`);
+  }
+
+  async function copySlip(s: DailySlip, title: string) {
+    const margin = scan?.filters.estMargin ?? DEFAULT_EST_MARGIN;
+    const total = s.legs.reduce((a, l) => a * bookOddOf(l, margin).odd, 1);
+    const lines = [
+      `${title} (~${total.toFixed(2)} est. odds · ${winText(s)}% chance)`,
+      ...s.legs.map((l, i) => `${i + 1}. ${l.match} — ${l.label} (${Math.round(l.probability * 100)}%)`),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      notify('Copied — paste in your betting app');
+    } catch {
+      notify('Could not copy — tap Add to slip instead');
+    }
   }
 
   const dy = form.days;
@@ -808,9 +823,12 @@ export default function DailySlips() {
   const smallInput = { minHeight: 40, fontSize: 15, padding: '0 10px' } as const;
   return (
     <div className="card stack">
-      <div className="row" style={{ justifyContent: 'space-between' }}>
-        <span className="h2">Daily slips</span>
-        {scan && <span className="label">Built {new Date(scan.builtAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} ({ageTxt})</span>}
+      <div className="stack" style={{ gap: 2 }}>
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <span className="h2">Daily slips</span>
+          {scan && <span className="label">Built {new Date(scan.builtAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} ({ageTxt})</span>}
+        </div>
+        <span className="label">1. Tap Build &nbsp;·&nbsp; 2. Tap Copy to book (or Add to slip)</span>
       </div>
       {stale && <div className="muted" style={{ color: '#b45309', fontWeight: 600 }}>Older than an hour. Games may have started. Refresh before you play.</div>}
       <details className="acc">
@@ -1259,7 +1277,8 @@ export default function DailySlips() {
                 })}
               </div>
               <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                <button type="button" className="btn" style={{ flex: 1, minWidth: 130 }} onClick={() => addSlip(s)}>Add to slip</button>
+                <button type="button" className="btn" style={{ flex: 1, minWidth: 130 }} onClick={() => void copySlip(s, `Daily ~${s.target}`)}>Copy to book</button>
+                <button type="button" className="btn secondary" style={{ flex: 1, minWidth: 115 }} onClick={() => addSlip(s)}>+ My slip</button>
                 {monitorTicketButton(
                   `Target ~${s.target}`,
                   s.legs,
@@ -1320,7 +1339,8 @@ export default function DailySlips() {
                   ))}
                 </div>
                 <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  <button type="button" className="btn" style={{ flex: 1, minWidth: 130 }} onClick={() => addSlip(s)}>Add to slip</button>
+                  <button type="button" className="btn" style={{ flex: 1, minWidth: 130 }} onClick={() => void copySlip(s, s.day ? `All draws (${dayLabel(s.day)})` : 'All draws')}>Copy to book</button>
+                  <button type="button" className="btn secondary" style={{ flex: 1, minWidth: 115 }} onClick={() => addSlip(s)}>+ My slip</button>
                   {monitorTicketButton(s.day ? `All draws (${dayLabel(s.day)})` : 'All draws', s.legs, s.odds, s.probability)}
                 </div>
                 </>

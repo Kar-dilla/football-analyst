@@ -26,8 +26,7 @@ export default function TabBar() {
           <Link key={href} href={href} aria-current={active ? 'page' : undefined} style={{ minWidth: 0 }}>
             <span className="ico">
               <Icon />
-              {label === 'Slips' && monitoredCount > 0 && <span className="count">{monitoredCount}</span>}
-              {label === 'More' && slip.length > 0 && <span className="count">{slip.length}</span>}
+              {label === 'Slips' && (slip.length > 0 ? <span className="count">{slip.length}</span> : monitoredCount > 0 ? <span className="count">{monitoredCount}</span> : null)}
             </span>
             <span>{label}</span>
           </Link>

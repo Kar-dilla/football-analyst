@@ -242,7 +242,7 @@ function LivePageInner() {
 
   function add(p: LivePick) {
     const r = addLeg({ id: `${used.match}|${p.label}|live`, match: used.match, label: `${p.label} (live ${used.minute}')`, probability: p.probability });
-    notify(r === 'added' ? 'Added to slip' : r === 'duplicate' ? 'Already on the slip' : 'Slip is full (30 legs)');
+    notify(r === 'added' ? 'Added to Slips → My slip' : r === 'duplicate' ? 'Already on your slip' : 'Slip is full (30 legs)');
   }
 
   const savable = (p: LivePick) => !!sent && !!parseLiveLabel(p.label, sent.home, sent.away);

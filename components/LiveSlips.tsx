@@ -502,7 +502,7 @@ export default function LiveSlips() {
     }
     const r = addMonitored(monitoredFromDailyLeg(l));
     if (r === 'full') { notify('Monitor list is full (100 legs)'); return; }
-    notify('Added to Monitor — track in Slips → Monitor');
+    notify('Saved — track results in Slips → Saved');
     void apiFetch('/api/results', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -588,13 +588,27 @@ export default function LiveSlips() {
   }
   function addSingle(l: DailyLeg) {
     addLeg({ id: `live-${l.competitionId}-${l.home}-${l.away}-${l.label}`, match: l.match, label: l.label, probability: l.probability } as SlipLeg);
-    setMsg(`Added ${l.label} (${l.match}) to your slip.`);
+    notify(`Added ${l.label} to Slips → My slip`);
   }
   function addSlip(s: DailySlip) {
     for (const l of s.legs) {
       addLeg({ id: `live-${l.competitionId}-${l.home}-${l.away}-${l.label}`, match: l.match, label: l.label, probability: l.probability } as SlipLeg);
     }
-    setMsg(`Added ${s.legs.length} ${s.legs.length === 1 ? 'leg' : 'legs'} to your slip.`);
+    notify(`Added ${s.legs.length} ${s.legs.length === 1 ? 'leg' : 'legs'} to Slips → My slip`);
+  }
+  async function copySlip(s: DailySlip, title: string) {
+    const margin = scan?.filters.estMargin ?? DEFAULT_LIVE_MARGIN;
+    const total = s.legs.reduce((a, l) => a * bookOddOf(l, margin).odd, 1);
+    const lines = [
+      `${title} (~${total.toFixed(2)} est. odds · ${winText(s)}% chance)`,
+      ...s.legs.map((l, i) => `${i + 1}. ${l.match} — ${l.label} (${Math.round(l.probability * 100)}%)`),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      notify('Copied — paste in your betting app');
+    } catch {
+      notify('Could not copy — tap + My slip instead');
+    }
   }
 
   const mins = scan ? Math.max(0, Math.floor((now - scan.builtAt) / 60000)) : 0;
@@ -607,9 +621,12 @@ export default function LiveSlips() {
 
   return (
     <div className="card stack">
-      <div className="row" style={{ justifyContent: 'space-between' }}>
-        <span className="h2">Live slips</span>
-        {scan && <span className="label">Built {new Date(scan.builtAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} ({mins} min ago)</span>}
+      <div className="stack" style={{ gap: 2 }}>
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <span className="h2">Live slips</span>
+          {scan && <span className="label">Built {new Date(scan.builtAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} ({mins} min ago)</span>}
+        </div>
+        <span className="label">1. Tap Build &nbsp;·&nbsp; 2. Check your book&apos;s odd &nbsp;·&nbsp; 3. Tap Copy to book</span>
       </div>
       {stale && <Notice tone="warn">Live prices go stale quickly. Refresh before playing.</Notice>}
 
@@ -975,14 +992,15 @@ export default function LiveSlips() {
                 const ticketOdds = s.legs.reduce((a, l) => a * bookOddOf(l, liveMargin).odd, 1);
                 return (
                   <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <button type="button" className="btn" style={{ flex: 1, minWidth: 130 }} onClick={() => addSlip(s)}>Add to slip</button>
+                    <button type="button" className="btn" style={{ flex: 1, minWidth: 130 }} onClick={() => void copySlip(s, ticketTitle)}>Copy to book</button>
+                    <button type="button" className="btn secondary" style={{ flex: 1, minWidth: 115 }} onClick={() => addSlip(s)}>+ My slip</button>
                     <button
                       type="button"
                       className={watchingTicket ? 'btn ghost' : 'btn secondary'}
-                      style={{ flex: 1, minWidth: 160 }}
+                      style={{ flex: 1, minWidth: 150 }}
                       onClick={() => toggleMonitorTicket(ticketTitle, s.legs, ticketOdds, s.probability)}
                     >
-                      {watchingTicket ? 'Monitoring ticket (remove)' : 'Add and monitor ticket'}
+                      {watchingTicket ? 'Saved (remove)' : 'Save & watch'}
                     </button>
                   </div>
                 );

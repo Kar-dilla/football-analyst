@@ -661,7 +661,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!analysis) return;
     const r = addAnalysisToSlip();
     if (r === 'full') { notify('Slip is full (30 legs)'); return; }
-    notify(r === 'duplicate' ? 'Already on the slip' : 'Added to slip');
+    notify(r === 'duplicate' ? 'Already on your slip' : 'Added to Slips → My slip');
     clearAnalysis();
   }
 
@@ -669,7 +669,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!analysis) return;
     savePickNow();
     const r = addAnalysisToSlip();
-    notify(r === 'full' ? 'Pick saved. Slip is full (30 legs)' : r === 'duplicate' ? 'Pick saved. Already on the slip' : 'Pick saved and added to slip');
+    notify(r === 'full' ? 'Pick saved. Slip is full (30 legs)' : r === 'duplicate' ? 'Pick saved. Already on your slip' : 'Saved & added to Slips → My slip');
     clearAnalysis();
   }
 

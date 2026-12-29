@@ -1,23 +1,40 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import DailySlips from '@/components/DailySlips';
 import LiveSlips from '@/components/LiveSlips';
+import Slip from '@/components/Slip';
 import MonitoredGames from '@/components/MonitoredGames';
 import { useApp } from '@/components/AppProvider';
 import { PageHeader, Section } from '@/components/ui';
 
-type Mode = 'daily' | 'live' | 'monitor';
+type Mode = 'daily' | 'live' | 'my' | 'saved';
 
-export default function SlipsPage() {
-  const [mode, setMode] = useState<Mode>('daily');
-  const { monitored } = useApp();
+function parseMode(raw: string | null): Mode | null {
+  if (raw === 'daily' || raw === 'live' || raw === 'my' || raw === 'saved') return raw;
+  if (raw === 'monitor') return 'saved';
+  return null;
+}
+
+function SlipsContent() {
+  const params = useSearchParams();
+  const [mode, setMode] = useState<Mode>(() => parseMode(params.get('tab')) ?? 'daily');
+  const { slip, removeLeg, clearSlip, monitored } = useApp();
+
+  useEffect(() => {
+    const m = parseMode(params.get('tab'));
+    if (m) setMode(m);
+  }, [params]);
+
   const monitoredCount = new Set(monitored.map((g) => g.ticketId ?? g.id)).size;
   const options: { id: Mode; label: string }[] = [
     { id: 'daily', label: 'Daily' },
     { id: 'live', label: 'Live' },
-    { id: 'monitor', label: monitoredCount > 0 ? `Monitor (${monitoredCount})` : 'Monitor' },
+    { id: 'my', label: slip.length > 0 ? `My slip (${slip.length})` : 'My slip' },
+    { id: 'saved', label: monitoredCount > 0 ? `Saved (${monitoredCount})` : 'Saved' },
   ];
+
   return (
     <main>
       <PageHeader eyebrow="Slips" title="Slips" />
@@ -28,7 +45,7 @@ export default function SlipsPage() {
             type="button"
             aria-pressed={mode === id}
             onClick={() => setMode(id)}
-            style={{ flex: 1, padding: '8px 10px', border: 0, borderRadius: 9, font: 'inherit', color: 'inherit', cursor: 'pointer', fontWeight: mode === id ? 700 : 500, background: mode === id ? 'rgba(128,128,128,0.25)' : 'transparent' }}
+            style={{ flex: 1, padding: '8px 6px', border: 0, borderRadius: 9, font: 'inherit', fontSize: 13, color: 'inherit', cursor: 'pointer', fontWeight: mode === id ? 700 : 500, background: mode === id ? 'rgba(128,128,128,0.25)' : 'transparent', whiteSpace: 'nowrap' }}
           >
             {label}
           </button>
@@ -42,11 +59,23 @@ export default function SlipsPage() {
         <Section title="Live slips">
           <LiveSlips />
         </Section>
+      ) : mode === 'my' ? (
+        <Section title="Ready to book">
+          <Slip legs={slip} onRemove={removeLeg} onClear={clearSlip} onOpenTab={(t) => setMode(t)} />
+        </Section>
       ) : (
-        <Section title="Track & watch">
+        <Section title="Saved matches & tickets">
           <MonitoredGames />
         </Section>
       )}
     </main>
+  );
+}
+
+export default function SlipsPage() {
+  return (
+    <Suspense fallback={<main><PageHeader eyebrow="Slips" title="Slips" /></main>}>
+      <SlipsContent />
+    </Suspense>
   );
 }

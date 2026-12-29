@@ -1,21 +1,50 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { combinedProbability } from '@/lib/slip';
 import type { SlipLeg } from '@/lib/slip';
 import { IconClose } from '@/components/icons';
-import { EmptyState, Notice, Stat } from '@/components/ui';
+import { Notice, Stat } from '@/components/ui';
 
 const pct = (x: number) => (x * 100).toFixed(1);
 const ROW = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 4px' } as const;
 
-export default function Slip({ legs, onRemove, onClear }: {
-  legs: SlipLeg[]; onRemove: (id: string) => void; onClear: () => void;
+export default function Slip({ legs, onRemove, onClear, onOpenTab }: {
+  legs: SlipLeg[];
+  onRemove: (id: string) => void;
+  onClear: () => void;
+  onOpenTab?: (tab: 'daily' | 'live') => void;
 }) {
   const [msg, setMsg] = useState('');
-  if (legs.length === 0) return <EmptyState title="Your slip is empty" body="Add picks from Picks, Analyze or Live." />;
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  if (legs.length === 0) {
+    return (
+      <div className="card stack" style={{ alignItems: 'center', textAlign: 'center', gap: 10 }}>
+        <div className="h2">Your slip is empty</div>
+        <div className="muted" style={{ maxWidth: 300 }}>
+          Build a daily or live slip first, or tap <b>+ Slip</b> on any pick you like.
+        </div>
+        <div className="row" style={{ gap: 8, justifyContent: 'center', flexWrap: 'wrap', marginTop: 4 }}>
+          {onOpenTab ? (
+            <>
+              <button type="button" className="btn" onClick={() => onOpenTab('daily')}>Build daily slips</button>
+              <button type="button" className="btn secondary" onClick={() => onOpenTab('live')}>Build live slips</button>
+            </>
+          ) : (
+            <>
+              <Link href="/slips" className="btn" style={{ textDecoration: 'none' }}>Build daily slips</Link>
+              <Link href="/slips?tab=live" className="btn secondary" style={{ textDecoration: 'none' }}>Build live slips</Link>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const n = legs.length;
-  const legsText = `${n} ${n === 1 ? 'leg' : 'legs'}`;
+  const legsText = `${n} ${n === 1 ? 'pick' : 'picks'}`;
   const combined = combinedProbability(legs);
   const warnings: string[] = [];
   if (new Set(legs.map((l) => l.match.trim().toLowerCase())).size < n)
@@ -24,19 +53,37 @@ export default function Slip({ legs, onRemove, onClear }: {
   if (n >= 5) warnings.push('A slip loses if any single leg loses; each extra leg lowers the combined chance.');
 
   async function copy() {
-    const lines = legs.map((l) => `${l.match} — ${l.label} (${pct(l.probability)}%)`);
-    lines.push(`Combined: ${pct(combined)}%`);
-    try { await navigator.clipboard.writeText(lines.join('\n')); setMsg('Copied'); }
-    catch { setMsg('Copy failed'); }
-    setTimeout(() => setMsg(''), 2000);
+    const lines = legs.map((l, i) => `${i + 1}. ${l.match} — ${l.label} (${pct(l.probability)}%)`);
+    lines.push(`Combined chance: ${pct(combined)}%`);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setMsg('Copied — paste in your betting app');
+    } catch {
+      setMsg('Copy failed — select and copy manually');
+    }
+    setTimeout(() => setMsg(''), 2500);
+  }
+
+  function handleClear() {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      setTimeout(() => setConfirmClear(false), 4000);
+      return;
+    }
+    setConfirmClear(false);
+    onClear();
   }
 
   return (
     <div className="stack">
-      <div className="row" style={{ justifyContent: 'space-between' }}>
-        <span className="h2">Slip</span>
-        <span className="badge">{legsText}</span>
+      <div className="card stack" style={{ gap: 6 }}>
+        <div className="row" style={{ justifyContent: 'space-between' }}>
+          <span className="h2">My slip</span>
+          <span className="badge">{legsText}</span>
+        </div>
+        <div className="label">Copy these picks and place them in your betting app.</div>
       </div>
+
       <div>
         {legs.map((l) => (
           <div key={l.id} className="card flat" style={ROW}>
@@ -51,14 +98,22 @@ export default function Slip({ legs, onRemove, onClear }: {
           </div>
         ))}
       </div>
+
       <div className="card">
         <Stat label="Combined chance" value={`${pct(combined)}%`} tone={combined < 0.5 ? 'warn' : 'ok'} sub={`${legsText}, multiplied together`} />
       </div>
+
       {warnings.map((w) => <Notice key={w} tone="warn">{w}</Notice>)}
-      <div className="muted">Odds are not included. This site does not know what SportyBet, Betwinner or MSport offer or pay.</div>
-      <div className="row">
-        <button type="button" className="btn" onClick={copy}>{msg || 'Copy slip'}</button>
-        <button type="button" className="btn danger" onClick={() => { if (window.confirm('Clear the whole slip?')) onClear(); }}>Clear</button>
+
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        <button type="button" className="btn" style={{ flex: 1, minWidth: 160 }} onClick={copy}>{msg || 'Copy to book'}</button>
+        <button type="button" className="btn danger" onClick={handleClear}>
+          {confirmClear ? 'Tap again to clear' : 'Clear'}
+        </button>
+      </div>
+
+      <div className="muted">
+        Place these picks inside SportyBet, Betwinner, MSport, or any sportsbook — always confirm the final odds there before placing your stake.
       </div>
     </div>
   );
