@@ -2,6 +2,7 @@ import { bestPicks } from '@/lib/best';
 import type { AllowedLines, AllowedRange } from '@/lib/best';
 import { getCompetition } from '@/lib/registry';
 import { allowOpenAccess } from '@/lib/serverAuth';
+import { mergeWithServerLessons } from '@/lib/serverSharedLessons';
 import { loadMatchesPanel, loadTeamStatsAnywhere } from '@/lib/sources/csv';
 import type { MatchesPanel } from '@/lib/types';
 
@@ -71,10 +72,29 @@ export async function POST(req: Request): Promise<Response> {
   const allowed = allowedOf(b.allowed);
   const mp = b.maxProbability;
   if (allowed === null || (mp !== undefined && mp !== null && (typeof mp !== 'number' || !(mp >= 0.5 && mp <= 1)))) return bad();
+  let clientLessons: string[] | undefined;
+  if (b.lessons !== undefined && b.lessons !== null) {
+    if (!Array.isArray(b.lessons) || b.lessons.length > 8) return bad();
+    if (!b.lessons.every((x) => typeof x === 'string' && x.length <= 220)) return bad();
+    clientLessons = (b.lessons as string[]).map((x) => x.trim()).filter(Boolean);
+  }
   try {
+    const parts = match.split(/\s+(?:vs\.?|v|-|–|—)\s+/i).map((s) => s.trim()).filter(Boolean);
+    const mergedLessons = await mergeWithServerLessons(
+      clientLessons,
+      { home: parts[0], away: parts[1], competitionId: cid },
+      6,
+    );
     // the panel runs in parallel with the picks and can never change them
     const [res, matches] = await Promise.all([
-      bestPicks(match, cid, typeof m0 === 'string' ? m0.trim() || undefined : undefined, allowed, typeof mp === 'number' ? mp : undefined),
+      bestPicks(
+        match,
+        cid,
+        typeof m0 === 'string' ? m0.trim() || undefined : undefined,
+        allowed,
+        typeof mp === 'number' ? mp : undefined,
+        mergedLessons.length > 0 ? { lessons: mergedLessons } : undefined,
+      ),
       withTimeout(matchesFor(match, cid), 12000, null),
     ]);
     return json(matches ? { ...res, matches } : res);

@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { apiFetch } from '@/lib/apiFetch';
-import { loadLossLessons, selectRelevantLessons } from '@/lib/lossLessons';
+import { selectRelevantLessons } from '@/lib/lossLessons';
 import { allCompetitions } from '@/lib/registry';
+import { useApp } from '@/components/AppProvider';
 import type { Analysis } from '@/lib/types';
 import FixturePicker from '@/components/FixturePicker';
 import LeaguePicker from '@/components/LeaguePicker';
@@ -29,6 +30,7 @@ function extractMatchPart(text: string): string | null {
 }
 
 export default function AnalyzeForm(props: { onResult: (analysis: Analysis, threshold: number, raw: string, competitionId: string) => void; resetKey?: number }) {
+  const { lessons } = useApp();
   const [competitionId, setCompetitionId] = useState('');
   const [raw, setRaw] = useState('');
   const [percent, setPercent] = useState(80);
@@ -84,16 +86,16 @@ export default function AnalyzeForm(props: { onResult: (analysis: Analysis, thre
       if (competitionId) body.competitionId = competitionId;
       const matchPart = extractMatchPart(text);
       const teamPair = matchPart ? matchPart.split(/\s+(?:vs\.?|v)\s+/i) : [];
-      const lessons = selectRelevantLessons(
-        loadLossLessons(),
+      const chosenLessons = selectRelevantLessons(
+        lessons,
         {
           home: teamPair[0]?.trim(),
           away: teamPair[1]?.trim(),
           competitionId: competitionId || undefined,
         },
-        5,
+        6,
       );
-      if (lessons.length > 0) body.lessons = lessons;
+      if (chosenLessons.length > 0) body.lessons = chosenLessons;
       const res = await apiFetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data) {

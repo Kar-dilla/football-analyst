@@ -713,9 +713,12 @@ export default function LiveSlips() {
                     ))}
                   </div>
                 )}
-                <div className="row" style={{ gap: 6 }}>
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
                   <Pill active={form.skipNoLiveStats} onClick={() => set({ skipNoLiveStats: !form.skipNoLiveStats })}>Skip games with no shot stats</Pill>
                   <Pill active={form.full} onClick={() => set({ full: !form.full })}>Full-stats leagues only</Pill>
+                  {games.length > 0 && !progress && (
+                    <button type="button" className="btn ghost sm" onClick={rebuild}>Rebuild saved scan</button>
+                  )}
                 </div>
               </div>
             </div>
@@ -749,8 +752,6 @@ export default function LiveSlips() {
 
       <div className="row">
         <button type="button" className="btn" disabled={!!progress} onClick={run}>Build live slips</button>
-        {scan && !progress && <button type="button" className="btn ghost" onClick={run}>Refresh</button>}
-        {games.length > 0 && !progress && <button type="button" className="btn ghost" onClick={rebuild}>Rebuild</button>}
         {scan && games.length > 0 && !progress && (
           <button type="button" className="btn ghost" disabled={checkingResults} onClick={() => void checkResults()}>
             {checkingResults ? 'Checking…' : 'Check results'}
@@ -761,7 +762,14 @@ export default function LiveSlips() {
 
       {progress && <div className="muted">Scanning {progress.n} of {progress.m} leagues… {progress.found} live matches found</div>}
       {msg && <Notice tone="info">{msg}</Notice>}
-      {guardSkipMsg && <Notice tone="warn">{guardSkipMsg}</Notice>}
+      {guardSkipMsg && (
+        <Notice tone="warn">
+          <details>
+            <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Auto-protection skipped some live matches (tap for details)</summary>
+            <div className="label" style={{ marginTop: 4 }}>{guardSkipMsg}</div>
+          </details>
+        </Notice>
+      )}
       {scan && scan.legs === 0 && <EmptyState title="No live games with qualifying picks right now." body="Try expanding the minute window (e.g. 1'–90') or lowering Min %." />}
 
       {scan && scan.legs > 0 && (() => {

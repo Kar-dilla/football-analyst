@@ -192,71 +192,32 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
       <div className="card stack" style={{ gap: 10 }}>
         <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <div className="stack" style={{ gap: 2 }}>
-            <span className="eyebrow" style={{ color: 'var(--muted)' }}>Loss Guard (Auto-learning)</span>
+            <span className="eyebrow" style={{ color: 'var(--muted)' }}>Protection &amp; Learning</span>
             <span className="label">
-              {guard.totalLegs}/100 settled legs analyzed
-              {memoryScope === 'everyone' && pooledExtrasCount > 0 ? ` (${pooledExtrasCount} pooled from community)` : ''}
-              {' '}to flag repeating leaks.
+              {guard.totalLegs}/100 matches studied
+              {memoryScope === 'everyone' && pooledExtrasCount > 0 ? ` (${pooledExtrasCount} shared)` : ''}
+              {' '}· Auto-protection runs quietly in the background.
             </span>
           </div>
-          <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-            <div className="row" style={{ gap: 4 }} role="group" aria-label="Memory scope">
-              <button
-                type="button"
-                className={memoryScope === 'everyone' ? 'btn sm' : 'btn ghost sm'}
-                aria-pressed={memoryScope === 'everyone'}
-                onClick={() => setMemoryScope('everyone')}
-                style={{ minHeight: 26, padding: '0 9px', fontSize: 11 }}
-              >
-                Everyone
-              </button>
-              <button
-                type="button"
-                className={memoryScope === 'you' ? 'btn sm' : 'btn ghost sm'}
-                aria-pressed={memoryScope === 'you'}
-                onClick={() => setMemoryScope('you')}
-                style={{ minHeight: 26, padding: '0 9px', fontSize: 11 }}
-              >
-                You
-              </button>
-            </div>
-            {(() => {
-              const leakCount = guard.warnings.filter((w) => w.actionable).length;
-              return leakCount > 0 ? (
-                <span className="badge warn" style={{ fontSize: 11, padding: '2px 8px' }}>
-                  {leakCount} {leakCount === 1 ? 'pattern' : 'patterns'}
-                </span>
-              ) : null;
-            })()}
+          {(() => {
+            const leakCount = guard.warnings.filter((w) => w.actionable).length;
+            return leakCount > 0 ? (
+              <span className="badge warn" style={{ fontSize: 11, padding: '2px 8px' }}>
+                {leakCount} {leakCount === 1 ? 'pattern' : 'patterns'}
+              </span>
+            ) : null;
+          })()}
+        </div>
+
+        {analystQueueStatus.running && (
+          <div className="label" style={{ color: 'var(--accent)', fontWeight: 600 }}>
+            Checking {analystQueueStatus.currentMatch} in the background
+            {analystQueueStatus.remaining > 0 ? ` (${analystQueueStatus.remaining} left)` : ''}…
           </div>
-        </div>
-
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className={guardPrefs.skipMonitoredMatches ? 'btn secondary sm' : 'btn ghost sm'}
-            aria-pressed={guardPrefs.skipMonitoredMatches}
-            onClick={() => updatePrefs({ ...guardPrefs, skipMonitoredMatches: !guardPrefs.skipMonitoredMatches })}
-            style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
-          >
-            {guardPrefs.skipMonitoredMatches ? 'Skipping active Monitor matches' : 'Skip active Monitor matches: off'}
-          </button>
-          <button
-            type="button"
-            className={guardPrefs.autoSkipStrong ? 'btn secondary sm' : 'btn ghost sm'}
-            aria-pressed={guardPrefs.autoSkipStrong}
-            onClick={() => updatePrefs({ ...guardPrefs, autoSkipStrong: !guardPrefs.autoSkipStrong })}
-            style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
-          >
-            {guardPrefs.autoSkipStrong ? 'Auto-avoid strong leaks (8+ legs)' : 'Auto-avoid strong leaks: off'}
-          </button>
-        </div>
-
-        {activeMonCount > 0 && (
-          <div className="label" style={{ color: guardPrefs.skipMonitoredMatches ? 'var(--accent)' : 'var(--muted)' }}>
-            {guardPrefs.skipMonitoredMatches
-              ? `Currently skipping ${activeMonCount} active ${activeMonCount === 1 ? 'match' : 'matches'} from Slips → Monitor so new slips don't double up.`
-              : `${activeMonCount} active ${activeMonCount === 1 ? 'match' : 'matches'} in Slips → Monitor (duplicate protection is off).`}
+        )}
+        {!analystQueueStatus.running && auditableCandidates.length > 0 && unauditedLosses.length === 0 && unauditedWins.length === 0 && (
+          <div className="label" style={{ color: 'var(--ok)', fontWeight: 600 }}>
+            All {auditableCandidates.length} settled matches are reviewed &amp; saved.
           </div>
         )}
 
@@ -309,90 +270,127 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
           </div>
         )}
 
-        <div className="stack" style={{ gap: 8, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
-          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <div className="stack" style={{ gap: 2 }}>
-              <span className="eyebrow" style={{ color: 'var(--muted)' }}>AI Win &amp; Loss Analyst (Shared Memory)</span>
-              <span className="label">Checks match reports for both losses and wins (pre-match &amp; live) — separating repeatable edges from luck — and pools lessons across all users into Analyze, Daily Slips &amp; Live Slips.</span>
-            </div>
-            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+        {lessonPatterns.length > 0 && (
+          <div className="stack" style={{ gap: 6, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
+            <span className="eyebrow" style={{ color: 'var(--muted)' }}>Recurring patterns (3+ matches)</span>
+            {lessonPatterns.map((p) => (
+              <div key={p.key} className="stack" style={{ gap: 2 }}>
+                <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span className={p.outcome === 'won' ? 'badge ok' : p.severity === 'strong' ? 'badge bad' : 'badge warn'} style={{ fontSize: 10, padding: '1px 7px' }}>
+                    {p.severity === 'strong' ? 'Strong pattern' : 'Early pattern'}
+                  </span>
+                  <span style={{ fontWeight: 700, fontSize: 13 }}>{p.title}</span>
+                </div>
+                <div className="label">{p.detail}</div>
+                {p.sampleMatches.length > 0 && (
+                  <div className="label" style={{ color: 'var(--muted)' }}>e.g. {p.sampleMatches.join(', ')}</div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <details className="acc" style={{ marginTop: 2 }}>
+          <summary>
+            <span>Manage protection &amp; match reviews</span>
+            <span className="label" style={{ marginLeft: 'auto', marginRight: 8 }}>
+              {lessons.length} saved · {unauditedLosses.length + unauditedWins.length} pending
+            </span>
+          </summary>
+          <div className="acc-body stack" style={{ gap: 10 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }} role="group" aria-label="Memory scope">
               <button
                 type="button"
-                className="btn ghost sm"
-                disabled={analystQueueStatus.running}
-                onClick={runAnalystSweep}
-                style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
+                className={memoryScope === 'everyone' ? 'btn sm' : 'btn ghost sm'}
+                aria-pressed={memoryScope === 'everyone'}
+                onClick={() => setMemoryScope('everyone')}
+                style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
               >
-                Recheck logs
+                Everyone
               </button>
-              {unaudited.length > 0 && (
+              <button
+                type="button"
+                className={memoryScope === 'you' ? 'btn sm' : 'btn ghost sm'}
+                aria-pressed={memoryScope === 'you'}
+                onClick={() => setMemoryScope('you')}
+                style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
+              >
+                You
+              </button>
+              <button
+                type="button"
+                className={guardPrefs.skipMonitoredMatches ? 'btn secondary sm' : 'btn ghost sm'}
+                aria-pressed={guardPrefs.skipMonitoredMatches}
+                onClick={() => updatePrefs({ ...guardPrefs, skipMonitoredMatches: !guardPrefs.skipMonitoredMatches })}
+                style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
+              >
+                {guardPrefs.skipMonitoredMatches ? 'Skip Monitor duplicates: on' : 'Skip Monitor duplicates: off'}
+              </button>
+              <button
+                type="button"
+                className={guardPrefs.autoSkipStrong ? 'btn secondary sm' : 'btn ghost sm'}
+                aria-pressed={guardPrefs.autoSkipStrong}
+                onClick={() => updatePrefs({ ...guardPrefs, autoSkipStrong: !guardPrefs.autoSkipStrong })}
+                style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
+              >
+                {guardPrefs.autoSkipStrong ? 'Auto-avoid strong leaks: on' : 'Auto-avoid strong leaks: off'}
+              </button>
+            </div>
+
+            {activeMonCount > 0 && (
+              <div className="label" style={{ color: guardPrefs.skipMonitoredMatches ? 'var(--accent)' : 'var(--muted)' }}>
+                {guardPrefs.skipMonitoredMatches
+                  ? `Skipping ${activeMonCount} active ${activeMonCount === 1 ? 'match' : 'matches'} already in Monitor.`
+                  : `${activeMonCount} active ${activeMonCount === 1 ? 'match' : 'matches'} in Monitor (duplicate protection is off).`}
+              </div>
+            )}
+
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }} role="tablist" aria-label="Audit outcome filter">
                 <button
                   type="button"
-                  className="btn secondary sm"
-                  disabled={!!auditingId}
-                  onClick={() => void auditBatch()}
-                  style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
+                  role="tab"
+                  aria-selected={auditTab === 'lost'}
+                  className={auditTab === 'lost' ? 'btn sm' : 'btn ghost sm'}
+                  onClick={() => setAuditTab('lost')}
+                  style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
                 >
-                  {auditingId ? 'Analyzing…' : `Analyze ${Math.min(3, unaudited.length)} ${auditTab === 'won' ? (Math.min(3, unaudited.length) === 1 ? 'win' : 'wins') : (Math.min(3, unaudited.length) === 1 ? 'loss' : 'losses')}`}
+                  Losses ({unauditedLosses.length})
                 </button>
-              )}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={auditTab === 'won'}
+                  className={auditTab === 'won' ? 'btn sm' : 'btn ghost sm'}
+                  onClick={() => setAuditTab('won')}
+                  style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
+                >
+                  Wins ({unauditedWins.length})
+                </button>
+              </div>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  disabled={analystQueueStatus.running}
+                  onClick={runAnalystSweep}
+                  style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
+                >
+                  Recheck logs
+                </button>
+                {unaudited.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn secondary sm"
+                    disabled={!!auditingId}
+                    onClick={() => void auditBatch()}
+                    style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
+                  >
+                    {auditingId ? 'Analyzing…' : `Analyze ${Math.min(3, unaudited.length)} ${auditTab === 'won' ? (Math.min(3, unaudited.length) === 1 ? 'win' : 'wins') : (Math.min(3, unaudited.length) === 1 ? 'loss' : 'losses')}`}
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
-
-          {analystQueueStatus.running && (
-            <div className="label" style={{ color: 'var(--accent)', fontWeight: 600 }}>
-              Auto-analyst running · Checking {analystQueueStatus.currentMatch}
-              {analystQueueStatus.remaining > 0 ? ` (${analystQueueStatus.remaining} left)` : ''}…
-            </div>
-          )}
-          {!analystQueueStatus.running && auditableCandidates.length > 0 && unauditedLosses.length === 0 && unauditedWins.length === 0 && (
-            <div className="label" style={{ color: 'var(--ok)', fontWeight: 600 }}>
-              All {auditableCandidates.length} settled legs are analyzed &amp; cached.
-            </div>
-          )}
-
-          {lessonPatterns.length > 0 && (
-            <div className="stack" style={{ gap: 6, padding: '8px 10px', borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
-              <span className="eyebrow" style={{ color: 'var(--muted)' }}>Recurring patterns (3+ matches)</span>
-              {lessonPatterns.map((p) => (
-                <div key={p.key} className="stack" style={{ gap: 2 }}>
-                  <div className="row" style={{ gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                    <span className={p.outcome === 'won' ? 'badge ok' : p.severity === 'strong' ? 'badge bad' : 'badge warn'} style={{ fontSize: 10, padding: '1px 7px' }}>
-                      {p.severity === 'strong' ? 'Strong pattern' : 'Early pattern'}
-                    </span>
-                    <span style={{ fontWeight: 700, fontSize: 13 }}>{p.title}</span>
-                  </div>
-                  <div className="label">{p.detail}</div>
-                  {p.sampleMatches.length > 0 && (
-                    <div className="label" style={{ color: 'var(--muted)' }}>e.g. {p.sampleMatches.join(', ')}</div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }} role="tablist" aria-label="Audit outcome filter">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={auditTab === 'lost'}
-              className={auditTab === 'lost' ? 'btn sm' : 'btn ghost sm'}
-              onClick={() => setAuditTab('lost')}
-              style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
-            >
-              Losses ({unauditedLosses.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={auditTab === 'won'}
-              className={auditTab === 'won' ? 'btn sm' : 'btn ghost sm'}
-              onClick={() => setAuditTab('won')}
-              style={{ minHeight: 28, padding: '0 10px', fontSize: 12 }}
-            >
-              Wins ({unauditedWins.length})
-            </button>
-          </div>
 
           {analystQueueStatus.lastError && <Notice tone="warn">{analystQueueStatus.lastError}</Notice>}
           {!analystQueueStatus.lastError && analystQueueStatus.lastNotice && (
@@ -493,7 +491,8 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
               })}
             </div>
           )}
-        </div>
+          </div>
+        </details>
       </div>
 
       {s.settled === 0 ? (

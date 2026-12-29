@@ -1,5 +1,6 @@
 import { analyze } from '@/lib/orchestrate';
 import { allowOpenAccess } from '@/lib/serverAuth';
+import { mergeWithServerLessons } from '@/lib/serverSharedLessons';
 import type { GapFacts, MarketKind, ParsedQuery } from '@/lib/types';
 
 export const runtime = 'nodejs';
@@ -80,7 +81,13 @@ export async function POST(req: Request): Promise<Response> {
     lessons = (b.lessons as string[]).map((x) => x.trim()).filter(Boolean);
   }
   try {
-    return json(await analyze(raw, t, gap, cid, pq, lessons));
+    const pair = (pq ? [pq.home, pq.away] : raw.split(/\s+(?:vs\.?|v)\s+/i).slice(0, 2)).map((x) => x.trim());
+    const mergedLessons = await mergeWithServerLessons(
+      lessons,
+      { home: pair[0], away: pair[1], competitionId: pq?.competitionId ?? cid, market: pq?.market },
+      6,
+    );
+    return json(await analyze(raw, t, gap, cid, pq, mergedLessons.length > 0 ? mergedLessons : undefined));
   } catch (e) {
     return fail(e);
   }

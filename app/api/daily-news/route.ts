@@ -3,6 +3,7 @@ import { bestPicks } from '@/lib/best';
 import { HARD_MIN_P, HARD_MAX_P, matchesOuSide, normalizeFilters } from '@/lib/dailySlips';
 import type { DailyLeg } from '@/lib/dailySlips';
 import { allowOpenAccess } from '@/lib/serverAuth';
+import { mergeWithServerLessons } from '@/lib/serverSharedLessons';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -79,8 +80,13 @@ export async function POST(req: Request) {
       const l = shortlist[next++];
       const k = legMatchKey(l);
       try {
+        const legLessons = await mergeWithServerLessons(
+          lessons,
+          { home: l.home, away: l.away, competitionId: l.competitionId, market: l.market, markets: f.markets },
+          6,
+        );
         const res = await withTimeout(
-          bestPicks(l.match, l.competitionId, undefined, undefined, f.maxP, { skipAi: false, skipNews: false, all: true, extra: true, ...(lessons && lessons.length > 0 ? { lessons } : {}) }),
+          bestPicks(l.match, l.competitionId, undefined, undefined, f.maxP, { skipAi: false, skipNews: false, all: true, extra: true, ...(legLessons.length > 0 ? { lessons: legLessons } : {}) }),
           TIMEOUT_MS,
         );
         const cands = res.candidates ?? [];

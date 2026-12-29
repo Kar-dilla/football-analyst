@@ -956,6 +956,18 @@ export default function DailySlips() {
                   </div>
                 )}
               </div>
+
+              <div className="stack" style={{ gap: 6, paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+                <div style={FILTER_LABEL}>Protection &amp; saved scan</div>
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  <Pill active={anomalyPrefs.enabled} onClick={toggleAnomalyGuard}>
+                    {anomalyPrefs.enabled ? 'Auto-skip risky odds/anomalies' : 'Skip risky odds/anomalies: off'}
+                  </Pill>
+                  {hasGames && !progress && !refining && (
+                    <button type="button" className="btn ghost sm" onClick={rebuild}>Rebuild saved scan</button>
+                  )}
+                </div>
+              </div>
             </div>
           </details>
 
@@ -996,32 +1008,26 @@ export default function DailySlips() {
 
       <div className="row">
         <button type="button" className="btn" disabled={!!progress || !!refining} onClick={run}>{buildLabel}</button>
-        {scan && !progress && !refining && <button type="button" className="btn ghost" onClick={run}>Refresh</button>}
-        {hasGames && !progress && !refining && <button type="button" className="btn ghost" onClick={rebuild}>Rebuild</button>}
         {scan && hasGames && !progress && !refining && (
           <button type="button" className="btn ghost" disabled={checkingResults} onClick={() => void checkResults()}>
             {checkingResults ? 'Checking…' : 'Check results'}
           </button>
         )}
-        <button
-          type="button"
-          className={anomalyPrefs.enabled ? 'btn secondary sm' : 'btn ghost sm'}
-          aria-pressed={anomalyPrefs.enabled}
-          onClick={toggleAnomalyGuard}
-          style={{ minHeight: 34, padding: '0 10px', fontSize: 12 }}
-        >
-          {anomalyPrefs.enabled ? 'Anomaly guard: on' : 'Anomaly guard: off'}
-        </button>
         {(progress || refining) && <button type="button" className="btn ghost" onClick={cancel}>Cancel</button>}
       </div>
-      {progress && <div className="muted">Step 1 of 3 · Scanning {progress.n} of {progress.m} leagues{progress.k > 1 ? `, day ${progress.d} of ${progress.k}` : ''}... {progress.found} matches found</div>}
-      {!progress && refining === 'news' && <div className="label" style={{ color: 'var(--accent)' }}>Step 2 of 3 · Checking news, lineups &amp; referees before locking odds…</div>}
-      {!progress && refining === 'odds' && <div className="label" style={{ color: 'var(--accent)' }}>Step 3 of 3 · Fetching live bookmaker odds for final picks…</div>}
+      {progress && <div className="muted">Scanning {progress.n} of {progress.m} leagues{progress.k > 1 ? `, day ${progress.d} of ${progress.k}` : ''}... {progress.found} matches found</div>}
+      {!progress && refining === 'news' && <div className="label" style={{ color: 'var(--accent)' }}>Checking team news &amp; lineups…</div>}
+      {!progress && refining === 'odds' && <div className="label" style={{ color: 'var(--accent)' }}>Checking live bookmaker odds…</div>}
       {msg && <Notice tone="info">{msg}</Notice>}
       {guardSkipMsg && (
         <Notice tone="warn">
-          {guardSkipMsg}{' '}
-          <Link href="/log?tab=stats" style={{ textDecoration: 'underline', fontWeight: 600 }}>Loss Guard in Log →</Link>
+          <details>
+            <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Auto-protection skipped some matches (tap for details)</summary>
+            <div className="label" style={{ marginTop: 4 }}>
+              {guardSkipMsg}{' '}
+              <Link href="/log?tab=stats" style={{ textDecoration: 'underline', fontWeight: 600 }}>View in Log →</Link>
+            </div>
+          </details>
         </Notice>
       )}
       {scan && scan.legs === 0 && (

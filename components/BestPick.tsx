@@ -7,6 +7,7 @@ import { apiFetch } from '@/lib/apiFetch';
 import { loadCloudSettings, saveCloudSettings } from '@/lib/cloudStore';
 import { useAuth } from '@/components/AuthProvider';
 import { useApp } from '@/components/AppProvider';
+import { selectRelevantLessons } from '@/lib/lossLessons';
 import { monitoredToResultLeg, monitorIdOf } from '@/lib/monitor';
 import { resultKey } from '@/lib/settleLeg';
 import type { LegOutcome } from '@/lib/settleLeg';
@@ -37,7 +38,7 @@ export default function BestPick({ onAnalyze, onAdd }: {
   onAdd: (item: MenuItem, match: string) => void;
 }) {
   const { user, authReady, refreshAccount } = useAuth();
-  const { addMonitored, removeMonitored, isMonitored, notify } = useApp();
+  const { addMonitored, removeMonitored, isMonitored, lessons, notify } = useApp();
   const uid = user?.uid ?? null;
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [comp, setComp] = useState('');
@@ -110,6 +111,9 @@ export default function BestPick({ onAnalyze, onAdd }: {
       const body: Record<string, unknown> = { match: m, competitionId: comp, allowed };
       if (mine.trim()) body.mine = mine.trim();
       if (maxPct < 100) body.maxProbability = maxPct / 100;
+      const parts = m.split(/\s+(?:vs\.?|v|-|–|—)\s+/i).map((x) => x.trim());
+      const relevant = selectRelevantLessons(lessons, { home: parts[0], away: parts[1], competitionId: comp }, 6);
+      if (relevant.length > 0) body.lessons = relevant;
       const r = await apiFetch('/api/best', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const d = await r.json().catch(() => null);
       if (!r.ok || !d) throw new Error((d && d.error) || `Request failed (${r.status})`);
