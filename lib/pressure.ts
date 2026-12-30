@@ -9,11 +9,12 @@ const FULL_MINUTE = 60;
 const FULL_EVIDENCE = 6;
 
 // Empirical shot-to-xG approximations (free ESPN feed has shots/SoT but no xG feed).
-const XG_PER_SOT = 0.28;
-const XG_PER_OFF = 0.065;
-const PRIOR_TIME_SHARE = 0.35; // equivalent full-match weight of pre-match expectation
-const TEMPO_MIN = 0.72;
-const TEMPO_MAX = 1.38;
+// Calibrated so an average ~26-shot match (~9 SoT, ~17 off) yields ~2.7 xG (tempo ≈ 1.0x).
+const XG_PER_SOT = 0.21;
+const XG_PER_OFF = 0.048;
+const PRIOR_TIME_SHARE = 0.50; // equivalent full-match weight of pre-match expectation
+const TEMPO_MIN = 0.80;
+const TEMPO_MAX = 1.22;
 
 const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
 const hasShots = (t: TeamLive): boolean => t.shots !== null || t.shotsOnTarget !== null;
@@ -27,7 +28,7 @@ function score(t: TeamLive): number {
 export type LiveDataQuality = 'full' | 'partial' | 'none';
 
 export interface LiveTempo {
-  multiplier: number;       // scales remaining total expected goals [0.72..1.38]
+  multiplier: number;       // scales remaining total expected goals [0.80..1.22]
   sotTotal: number;
   shotsTotal: number;
   liveXgSoFar: number;
@@ -74,11 +75,12 @@ export function matchTempo(
   const liveXgSoFar = sotTotal * XG_PER_SOT + offTotal * XG_PER_OFF;
   const expectedXgSoFar = preMatchGoals * timeShare;
 
-  // Bayesian shrinkage toward pre-match expectation so early games stay stable.
+  // Bayesian shrinkage + elapsed-time confidence weight so early-minute bursts stay stable.
   const priorXg = preMatchGoals * PRIOR_TIME_SHARE;
   const rawMult = (liveXgSoFar + priorXg) / (expectedXgSoFar + priorXg);
-  const multiplier = Math.round(clamp(rawMult, TEMPO_MIN, TEMPO_MAX) * 1000) / 1000;
   const weight = Math.round(clamp(timeShare / 0.75, 0.1, 1) * 100) / 100;
+  const weightedMult = 1 + (rawMult - 1) * weight;
+  const multiplier = Math.round(clamp(weightedMult, TEMPO_MIN, TEMPO_MAX) * 1000) / 1000;
 
   return {
     multiplier,

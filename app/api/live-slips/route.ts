@@ -12,6 +12,17 @@ export const maxDuration = 60;
 
 // handicap and fhdc (1st half double chance) are the extra live markets.
 const MARKETS = ['goals', 'btts', 'result', 'doublechance', 'nextgoal', 'corners', 'cards', 'handicap', 'fhdc'];
+const STABILITY_RANK: Record<string, number> = {
+  doublechance: 6,
+  fhdc: 5,
+  corners: 3,
+  cards: 3,
+  goals: 2,
+  btts: 1,
+  handicap: 1,
+  result: 1,
+  nextgoal: 1,
+};
 const MAX_MATCHES = 8;
 const CONCURRENCY = 3;
 const TIMEOUT_MS = 15000;
@@ -85,11 +96,19 @@ async function one(m: LiveMatch, cid: string, name: string, f: F): Promise<Daily
     const home = m.home;
     const away = m.away;
     const res = await withTimeout(livePicks(`${home} vs ${away}`, cid, stateOf(m, minute), undefined, undefined, undefined, f.minLegOdds, { all: true, skipNews: true, extra: true }), TIMEOUT_MS);
+    const eligible = (res?.candidates ?? []).filter(
+      (c) => c.probability >= f.minP && c.probability <= f.maxP && c.probability < 0.995
+        && f.markets.includes(c.group) && c.fairOdds >= f.minLegOdds,
+    );
+    if (!eligible.length) return null;
+    const topP = Math.max(...eligible.map((c) => c.probability));
     let best: LiveItem | null = null;
-    for (const c of res?.candidates ?? []) {
-      if (c.probability < f.minP || c.probability > f.maxP || c.probability >= 0.995) continue;
-      if (!f.markets.includes(c.group) || c.fairOdds < f.minLegOdds) continue;
-      if (!best || c.probability > best.probability) best = c;
+    for (const c of eligible) {
+      if (c.probability < topP - 0.015) continue;
+      if (!best) { best = c; continue; }
+      const rc = STABILITY_RANK[c.group] ?? 0;
+      const rb = STABILITY_RANK[best.group] ?? 0;
+      if (rc > rb || (rc === rb && c.probability > best.probability)) best = c;
     }
     if (!best) return null;
     const now = new Date().toISOString();

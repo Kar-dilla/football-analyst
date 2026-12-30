@@ -105,13 +105,34 @@ export async function POST(req: Request) {
             };
           }
         }
+        const STABILITY_RANK: Record<string, number> = {
+          doublechance: 6,
+          fhdc: 5,
+          shdc: 4,
+          corners: 3,
+          cards: 3,
+          goals: 2,
+          firsthalf: 2,
+          secondhalf: 2,
+          btts: 1,
+          handicap: 1,
+          result: 1,
+        };
         let best: (typeof res.top)[number] | null = null;
         for (const c of res.candidates ?? []) {
           const p = c.probability;
           if (!f.markets.includes(c.group)) continue;
           if (!matchesOuSide(c.group, c.query.side, f.ouSide)) continue;
           if (p < lo || p > f.maxP || p >= HARD_MAX_P || c.fairOdds < f.minLegOdds) continue;
-          if (!best || p > best.probability) best = c;
+          if (!best) { best = c; continue; }
+          const diff = p - best.probability;
+          if (diff > 0.015) {
+            best = c;
+          } else if (Math.abs(diff) <= 0.015) {
+            const cRank = STABILITY_RANK[c.group] ?? 0;
+            const bRank = STABILITY_RANK[best.group] ?? 0;
+            if (cRank > bRank || (cRank === bRank && p > best.probability)) best = c;
+          }
         }
         if (!best) return null;
         return {

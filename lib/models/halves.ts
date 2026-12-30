@@ -39,9 +39,16 @@ export function halvesModel(data: MatchData): BaseResult | null {
     mean = 0.75 * (Math.max(0, lamH) + Math.max(0, lamA)) + 0.25 * leagueHalf;
   }
 
+  const minGames = Math.min(home.games, away.games);
+  const volatile = data.competition.tier !== 'A' || data.competition.type === 'national';
+  const spread = Math.min(0.28, (volatile ? 0.22 : 0.16) + (minGames < 12 ? 0.05 : 0));
+  const mixOver = (l: number) =>
+    0.25 * poissonOver(mean * (1 - spread), l) +
+    0.5 * poissonOver(mean, l) +
+    0.25 * poissonOver(mean * (1 + spread), l);
   const noGoalRate = (home.htZeroZeroRate + away.htZeroZeroRate) / 2;
   const overAt = (l: number) =>
-    clamp(fh && l === 0.5 ? 0.75 * poissonOver(mean, l) + 0.25 * (1 - noGoalRate) : poissonOver(mean, l));
+    clamp(fh && l === 0.5 ? 0.75 * mixOver(l) + 0.25 * (1 - noGoalRate) : mixOver(l));
   const ladder = [0.5, 1.5, 2.5].map((l) => {
     const over = r4(overAt(l));
     return { line: l, over, under: r4(1 - over) };
@@ -51,7 +58,7 @@ export function halvesModel(data: MatchData): BaseResult | null {
     market,
     probability: side === 'over' ? pOver : clamp(1 - pOver),
     ladder,
-    method: 'poisson-halves',
-    sampleSize: Math.min(home.games, away.games),
+    method: 'poisson-halves-mix',
+    sampleSize: minGames,
   };
 }

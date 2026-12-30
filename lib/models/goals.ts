@@ -61,12 +61,37 @@ function dixonColes(grid: number[][], lh: number, la: number, rho: number): numb
   return adj.map((row) => row.map((v) => v / sum));
 }
 
-// The same score grid goalsModel builds (Dixon-Coles, default rho -0.08, spread 0). grid[homeGoals][awayGoals]. Null when there is no answer.
+const VOLATILE_LEAGUES = new Set(['championship', 'league1', 'league2', 'nationalleague', 'scottish', 'scotland', 'eredivisie', 'belgium', 'austria']);
+
+export function goalsSpreadFor(data: MatchData): number {
+  const { home, away, competition } = data;
+  const isVolatile =
+    competition.tier !== 'A' ||
+    competition.type === 'national' ||
+    VOLATILE_LEAGUES.has(competition.id);
+  let spread = isVolatile ? 0.24 : 0.16;
+  const minGames = Math.min(home?.games ?? 0, away?.games ?? 0);
+  if (minGames < 12) spread += 0.06;
+  return Math.min(0.32, spread);
+}
+
+export function goalsRhoFor(data: MatchData): number {
+  const { competition } = data;
+  const higherDraw =
+    competition.tier !== 'A' ||
+    competition.id === 'championship' ||
+    competition.id === 'league1' ||
+    competition.id === 'league2' ||
+    competition.id === 'nationalleague';
+  return higherDraw ? -0.10 : -0.08;
+}
+
+// The same score grid goalsModel builds (Dixon-Coles + volatility-aware Poisson mixture). grid[homeGoals][awayGoals]. Null when there is no answer.
 export function fullGrid(data: MatchData): number[][] | null {
   try {
     const xg = expectedGoals(data);
     if (!xg) return null;
-    return dixonColes(mixtureGrid(xg.lh, xg.la, 0), xg.lh, xg.la, -0.08);
+    return dixonColes(mixtureGrid(xg.lh, xg.la, goalsSpreadFor(data)), xg.lh, xg.la, goalsRhoFor(data));
   } catch {
     return null;
   }
@@ -80,8 +105,8 @@ export function goalsModel(data: MatchData, opts?: { rho?: number; spread?: numb
   const { lh, la } = xg;
   const rhoIn = opts?.rho;
   const spreadIn = opts?.spread;
-  const rho = isNum(rhoIn) ? rhoIn : -0.08;
-  const spread = isNum(spreadIn) ? spreadIn : 0;
+  const rho = isNum(rhoIn) ? rhoIn : goalsRhoFor(data);
+  const spread = isNum(spreadIn) ? spreadIn : goalsSpreadFor(data);
   const grid = dixonColes(mixtureGrid(lh, la, spread), lh, la, rho);
   if (!grid) return null;
 

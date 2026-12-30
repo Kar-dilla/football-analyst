@@ -1,7 +1,7 @@
 import { getCompetition } from '@/lib/registry';
 import { loadMatchData } from '@/lib/orchestrate';
 import { parseQuery } from '@/lib/parse';
-import { expectedGoals } from '@/lib/models/goals';
+import { expectedGoals, goalsRhoFor, goalsSpreadFor } from '@/lib/models/goals';
 import { scoreGrid } from '@/lib/models/poisson';
 import { liveDataQualityOf, matchTempo, pressure } from '@/lib/pressure';
 import type { LiveDataQuality, LiveTempo } from '@/lib/pressure';
@@ -10,7 +10,9 @@ import type { TeamLive } from '@/lib/livefeed';
 import type { ParsedQuery } from '@/lib/types';
 import { effectiveRefereeCardsPerGame } from '@/lib/referee';
 
-const PRESSURE_MAX = 0.22;
+const PRESSURE_MAX = 0.15;
+const CORNERS_SPREAD = 0.20;
+const CARDS_SPREAD = 0.28;
 const DEFAULT_MIN_FAIR = 1.10;
 const AVG_FOULS_PER_MATCH = 22;
 
@@ -68,7 +70,7 @@ const signed = (x: number): string => (x > 0 ? '+' + x : String(x));
 
 // Corners and yellow cards: Poisson on what is left, pooled with actual pace (+ fouls tempo for cards).
 type Pace = { mean: number; n: number };
-interface Counter { name: string; group: string; market: string; max: number; c: Pace | null }
+interface Counter { name: string; group: string; market: string; max: number; spread: number; c: Pace | null }
 const inb = (v: number, lo: number, hi: number): boolean => Number.isFinite(v) && v >= lo && v <= hi;
 const firstIn = (vs: number[], lo: number, hi: number): number | null => vs.find((v) => inb(v, lo, hi)) ?? null;
 const share = (m: number, h1: number): number => Math.min(m <= 45 ? (h1 * m) / 45 : h1 + ((1 - h1) * (m - 45)) / 45, 0.98);
@@ -79,8 +81,53 @@ const pcdf = (k: number, l: number): number => {
   for (let i = 1; i <= k; i++) { t *= l / i; s += t; }
   return Math.min(1, s);
 };
-const overP = (c: Pace, L: number): number => 1 - pcdf(Math.floor(L - c.n), c.mean);
-const underP = (c: Pace, L: number): number => pcdf(Math.ceil(L - c.n) - 1, c.mean);
+const mixtureWeights = (spread: number): Array<[number, number]> => {
+  const sp = Math.min(Math.max(spread, 0), 0.9);
+  return sp > 0 ? [[1 - sp, 0.25], [1, 0.5], [1 + sp, 0.25]] : [[1, 1]];
+};
+export function mixOverP(c: Pace, L: number, spread: number): number {
+  const k = Math.floor(L - c.n);
+  let p = 0;
+  for (const [s, w] of mixtureWeights(spread)) {
+    p += w * (1 - pcdf(k, c.mean * s));
+  }
+  return Math.min(1, Math.max(0, p));
+}
+export function mixUnderP(c: Pace, L: number, spread: number): number {
+  const k = Math.ceil(L - c.n) - 1;
+  let p = 0;
+  for (const [s, w] of mixtureWeights(spread)) {
+    p += w * pcdf(k, c.mean * s);
+  }
+  return Math.min(1, Math.max(0, p));
+}
+// Overdispersed 3-point Poisson mixture with safe Dixon-Coles adjustment, normalized to sum to 1.
+export function liveScoreGrid(rh: number, ra: number, spread: number, rho: number, maxGoals = 10): number[][] {
+  const lh = Math.max(0, rh);
+  const la = Math.max(0, ra);
+  let out: number[][] = [];
+  for (const [s, w] of mixtureWeights(spread)) {
+    const g = scoreGrid(lh * s, la * s, maxGoals);
+    if (out.length === 0) out = g.map((row) => row.map(() => 0));
+    for (let h = 0; h < g.length; h++) {
+      for (let a = 0; a < g[h].length; a++) out[h][a] += w * g[h][a];
+    }
+  }
+  const f: Record<string, number> = {
+    '0,0': Math.max(0, 1 - lh * la * rho),
+    '0,1': Math.max(0, 1 + lh * rho),
+    '1,0': Math.max(0, 1 + la * rho),
+    '1,1': Math.max(0, 1 - rho),
+  };
+  let sum = 0;
+  const adj = out.map((row, h) => row.map((v, a) => {
+    const x = Math.max(0, v * (f[h + ',' + a] ?? 1));
+    sum += x;
+    return x;
+  }));
+  if (!(sum > 0) || !Number.isFinite(sum)) return scoreGrid(lh, la, maxGoals);
+  return adj.map((row) => row.map((v) => v / sum));
+}
 const mkCounter = (
   name: string,
   group: string,
@@ -91,11 +138,12 @@ const mkCounter = (
   h1: number,
   a: number,
   max: number,
+  spread: number,
   paceMult = 1,
 ): Counter => {
-  if (mu === null || n === undefined) return { name, group, market, max, c: null };
+  if (mu === null || n === undefined) return { name, group, market, max, spread, c: null };
   const f = share(m, h1);
-  return { name, group, market, max, c: { mean: Math.max(0.05, mu * ((a + n) / (a + mu * f)) * (1 - f) * paceMult), n } };
+  return { name, group, market, max, spread, c: { mean: Math.max(0.05, mu * ((a + n) / (a + mu * f)) * (1 - f) * paceMult), n } };
 };
 
 // Realistic effective remaining goal-share incorporating late-game goal clustering and estimated stoppage time.
@@ -133,7 +181,7 @@ const testFor = (q: ParsedQuery): Test | null => {
   return null;
 };
 
-// opts.extra: also price handicap (on the final score) and 1st half double chance (only up to minute 44).
+// opts.extra: also price handicap (on the final score) and 1st half double chance (only up to minute 41).
 export async function livePicks(
   match: string,
   competitionId: string,
@@ -179,13 +227,14 @@ export async function livePicks(
   // Score-state adjustment: trailing teams push harder, leading teams sit slightly deeper.
   const d = homeGoals - awayGoals;
   const k = Math.min(Math.abs(d), 2);
-  if (d < 0) { rh *= 1 + 0.09 * k; ra *= 1 - 0.05 * k; }
-  if (d > 0) { ra *= 1 + 0.09 * k; rh *= 1 - 0.05 * k; }
+  if (d < 0) { rh *= 1 + 0.07 * k; ra *= 1 - 0.04 * k; }
+  if (d > 0) { ra *= 1 + 0.07 * k; rh *= 1 - 0.04 * k; }
 
   // Context-aware red-card effect: larger early when teams still play open, gentler very late.
   const redScale = Math.max(0.45, Math.min(1, rem / 0.55));
   const homeDown = Math.min(homeReds, 2);
   const awayDown = Math.min(awayReds, 2);
+  const hasRed = homeDown > 0 || awayDown > 0;
   if (homeDown > 0) {
     rh *= Math.pow(1 - 0.25 * redScale, homeDown);
     ra *= Math.pow(1 + 0.20 * redScale, homeDown);
@@ -195,23 +244,30 @@ export async function livePicks(
     rh *= Math.pow(1 + 0.20 * redScale, awayDown);
   }
 
-  // Total match tempo from live shots & shots on target (raises/lowers total goals expectation).
-  const tempo = state.stats ? matchTempo(state.stats.home, state.stats.away, minute, preTotal) : null;
-  if (tempo) {
-    rh *= tempo.multiplier;
-    ra *= tempo.multiplier;
+  // Total match tempo from live shots & shots on target (damped during red cards or 2+ goal games to avoid double-counting).
+  const rawTempo = state.stats ? matchTempo(state.stats.home, state.stats.away, minute, preTotal) : null;
+  let tempo: LiveTempo | null = null;
+  if (rawTempo) {
+    const tempoDamp = hasRed || Math.abs(d) >= 2 ? 0.65 : 1;
+    const effMult = Math.round((1 + (rawTempo.multiplier - 1) * tempoDamp) * 1000) / 1000;
+    tempo = { ...rawTempo, multiplier: effMult };
+    rh *= effMult;
+    ra *= effMult;
   }
 
-  // Directional pressure tilt from shots, corners & possession.
+  // Directional pressure tilt from shots, corners & possession (damped after red cards to avoid double-counting).
   const pres = state.stats ? pressure(state.stats.home, state.stats.away, minute) : null;
   if (pres) {
-    const shift = PRESSURE_MAX * pres.tilt * pres.weight;
+    const presDamp = hasRed ? 0.55 : 1;
+    const shift = PRESSURE_MAX * pres.tilt * pres.weight * presDamp;
     rh *= 1 + shift;
     ra *= 1 - shift;
   }
 
   const dataQuality: LiveDataQuality = liveDataQualityOf(state.stats);
-  const grid = scoreGrid(rh, ra, 10);
+  const goalSpread = goalsSpreadFor(data);
+  const baseRho = goalsRhoFor(data);
+  const grid = liveScoreGrid(rh, ra, goalSpread, baseRho * Math.min(1, rem / 0.5), 10);
   const pr = (t: Test): number => {
     let s = 0;
     for (let x = 0; x < grid.length; x++) {
@@ -246,8 +302,8 @@ export async function livePicks(
   if (m >= 60 && Math.abs(d) <= 1) cardsPaceMult = Math.min(1.28, cardsPaceMult * 1.07);
 
   const counters: Record<string, Counter> = {
-    corners_ou: mkCounter('corners', 'corners', 'corners_ou', muC, state.corners, m, 0.47, 40, 24),
-    cards_ou: mkCounter('yellow cards', 'cards', 'cards_ou', muY, state.yellows, m, 0.42, 25, 12, cardsPaceMult),
+    corners_ou: mkCounter('corners', 'corners', 'corners_ou', muC, state.corners, m, 0.47, 40, 24, CORNERS_SPREAD),
+    cards_ou: mkCounter('yellow cards', 'cards', 'cards_ou', muY, state.yellows, m, 0.42, 25, 12, CARDS_SPREAD, cardsPaceMult),
   };
 
   const cands: LiveItem[] = [];
@@ -282,8 +338,8 @@ export async function livePicks(
     const pace = ct.c;
     if (!pace) continue;
     for (let L = 0.5; L <= ct.max; L += 1) {
-      cands.push(mk('Over ' + L + ' ' + ct.name, ct.group, overP(pace, L), ct.market, 'over', L));
-      cands.push(mk('Under ' + L + ' ' + ct.name, ct.group, underP(pace, L), ct.market, 'under', L));
+      cands.push(mk('Over ' + L + ' ' + ct.name, ct.group, mixOverP(pace, L, ct.spread), ct.market, 'over', L));
+      cands.push(mk('Under ' + L + ' ' + ct.name, ct.group, mixUnderP(pace, L, ct.spread), ct.market, 'under', L));
     }
   }
 
@@ -294,9 +350,9 @@ export async function livePicks(
         add(home + ' ' + signed(L), 'handicap', (h, a) => h + L > a, 'handicap', '1', L);
         add(away + ' ' + signed(-L), 'handicap', (h, a) => h + L < a, 'handicap', '2', L);
       }
-      if (minute <= 44) {
+      if (minute <= 41) {
         const ratio = Math.min(1, (0.44 * (45 - minute)) / 45 / rem);
-        const g1 = scoreGrid(rh * ratio, ra * ratio, 10);
+        const g1 = liveScoreGrid(rh * ratio, ra * ratio, goalSpread, baseRho * Math.min(1, (rem * ratio) / 0.5), 10);
         const pr1 = (t: Test): number => {
           let s = 0;
           for (let x = 0; x < g1.length; x++) {
@@ -339,7 +395,7 @@ export async function livePicks(
       const ct = counters[q.market];
       if (t) mineItem = mk(label, q.market, pr(t), q.market, q.side, q.line);
       else if (ct && ct.c && typeof q.line === 'number' && (q.side === 'over' || q.side === 'under')) {
-        mineItem = mk(label, q.market, q.side === 'over' ? overP(ct.c, q.line) : underP(ct.c, q.line), q.market, q.side, q.line);
+        mineItem = mk(label, q.market, q.side === 'over' ? mixOverP(ct.c, q.line, ct.spread) : mixUnderP(ct.c, q.line, ct.spread), q.market, q.side, q.line);
       }
     } catch {
       mineItem = null;

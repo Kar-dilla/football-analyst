@@ -1,6 +1,6 @@
 import { getOrSet } from '@/lib/cache';
 import { espnSlug } from '@/lib/espnSlug';
-import { hasGeminiKey, investigateLossWithGemini } from '@/lib/gemini';
+import { hasGeminiKey, investigateLossWithGemini, sanitizeCauseForOutcome } from '@/lib/gemini';
 import type { LossAuditInput, LossCauseType, LossPostMortem } from '@/lib/gemini';
 import { callJSON } from '@/lib/llm';
 import { tavilySearch } from '@/lib/sources/tavily';
@@ -546,9 +546,7 @@ export function analyzeMatchFactsDeterministically(
 
 function normalizeLlmAudit(raw: unknown, outcome: 'won' | 'lost', input: RunMatchAuditInput, facts: MatchAuditFacts | null, extraSources: string[]): LossPostMortem {
   const o = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const defaultCause: LossCauseType = outcome === 'won' ? 'repeatable_edge' : 'variance';
-  const rawCause = str(o.causeType) as LossCauseType;
-  const causeType: LossCauseType = VALID_CAUSES.has(rawCause) ? rawCause : defaultCause;
+  const causeType: LossCauseType = sanitizeCauseForOutcome(o.causeType, outcome);
   const rawScope = str(o.appliesTo) as LossPostMortem['appliesTo'];
   const appliesTo: LossPostMortem['appliesTo'] = VALID_SCOPES.has(rawScope) ? rawScope : 'market';
   const summary = clip(str(o.summary) || `${input.home} vs ${input.away} (${input.label}) ${outcome}.`, 255);

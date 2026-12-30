@@ -397,6 +397,32 @@ const VALID_CAUSES = new Set<LossCauseType>([
   'anomalous_swing',
 ]);
 
+const WIN_ONLY_CAUSES = new Set<LossCauseType>([
+  'repeatable_edge',
+  'lucky_variance',
+  'lineup_advantage',
+  'referee_match',
+  'tactical_edge',
+]);
+
+const LOSS_ONLY_CAUSES = new Set<LossCauseType>([
+  'model_blindspot',
+  'referee_lenient',
+  'referee_strict',
+  'lineup_rotation',
+  'injury_in_game',
+]);
+
+export function sanitizeCauseForOutcome(raw: unknown, outcome: 'won' | 'lost'): LossCauseType {
+  const defaultCause: LossCauseType = outcome === 'won' ? 'repeatable_edge' : 'variance';
+  if (typeof raw !== 'string') return defaultCause;
+  const c = raw.trim() as LossCauseType;
+  if (!VALID_CAUSES.has(c)) return defaultCause;
+  if (outcome === 'lost' && WIN_ONLY_CAUSES.has(c)) return 'model_blindspot';
+  if (outcome === 'won' && LOSS_ONLY_CAUSES.has(c)) return 'repeatable_edge';
+  return c;
+}
+
 const VALID_SCOPES = new Set<LossPostMortem['appliesTo']>(['market', 'league_market', 'team', 'general']);
 const AUDIT_TTL_MS = 7 * 24 * 3_600_000;
 const MAX_DAILY_AUDITS = 40;
@@ -522,9 +548,7 @@ export async function investigateLossWithGemini(input: LossAuditInput): Promise<
       : outcome === 'won'
         ? 'No detailed match report found to verify whether this win was repeatable edge or variance.'
         : 'No detailed match report found to explain this loss beyond normal variance.';
-    const defaultCause: LossCauseType = outcome === 'won' ? 'repeatable_edge' : 'variance';
-    const rawCause = typeof parsed.causeType === 'string' ? parsed.causeType.trim() as LossCauseType : defaultCause;
-    const causeType: LossCauseType = VALID_CAUSES.has(rawCause) ? rawCause : defaultCause;
+    const causeType: LossCauseType = sanitizeCauseForOutcome(parsed.causeType, outcome);
     const hiddenFactors = cleanList(parsed.hiddenFactors, 155, 3, 6);
     const lesson = typeof parsed.lesson === 'string' && parsed.lesson.trim().length > 0
       ? parsed.lesson.replace(/\s+/g, ' ').trim().slice(0, 195)

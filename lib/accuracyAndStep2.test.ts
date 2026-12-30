@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { goalsModel, expectedGoals } from './models/goals';
+import { goalsModel, goalsRhoFor, goalsSpreadFor, expectedGoals } from './models/goals';
 import { halvesModel } from './models/halves';
+import { sanitizeCauseForOutcome } from './gemini';
 import { extraModel } from './models/extra';
 import { cornersCardsModel } from './models/cornersCards';
 import { poissonOver } from './models/poisson';
@@ -35,38 +36,68 @@ const ask = (market: MarketKind, side: ParsedQuery['side'], line?: number, extra
   query: { ...sample.query, market, side, line },
 });
 
-test('goalsModel defaults to spread=0 with rho=-0.08 and lifts draws over flat Poisson', () => {
+test('goalsModel defaults to volatility-aware overdispersion mixture and lifts draws over flat Poisson', () => {
   const def = goalsModel(ask('1x2', 'X'));
-  const explicit = goalsModel(ask('1x2', 'X'), { rho: -0.08, spread: 0 });
+  const explicit = goalsModel(ask('1x2', 'X'), { rho: goalsRhoFor(sample), spread: goalsSpreadFor(sample) });
   const flat = goalsModel(ask('1x2', 'X'), { rho: 0, spread: 0 });
   assert.ok(def && explicit && flat);
   assert.equal(def.probability, explicit.probability);
-  assert.ok(def.probability > flat.probability, 'Dixon-Coles rho=-0.08 should still lift draws');
+  assert.ok(def.probability > flat.probability, 'Dixon-Coles should lift draws over flat Poisson');
+
+  // Volatile / lower-tier leagues widen spread and tighten rho for honest tails
+  const efl: MatchData = {
+    ...sample,
+    competition: { id: 'championship', name: 'Championship', tier: 'A', type: 'club', confidenceCap: 'high' },
+  };
+  assert.equal(goalsSpreadFor(sample), 0.16);
+  assert.equal(goalsSpreadFor(efl), 0.24);
+  assert.equal(goalsRhoFor(sample), -0.08);
+  assert.equal(goalsRhoFor(efl), -0.10);
+
+  // Overdispersion lowers overstated Over 1.5 and Under 4.5 tails compared to spread=0
+  const o15Thin = goalsModel(ask('goals_ou', 'over', 1.5), { spread: 0, rho: -0.08 })!.probability;
+  const o15Mix = goalsModel(ask('goals_ou', 'over', 1.5, { competition: efl.competition }))!.probability;
+  const u45Thin = goalsModel(ask('goals_ou', 'under', 4.5), { spread: 0, rho: -0.08 })!.probability;
+  const u45Mix = goalsModel(ask('goals_ou', 'under', 4.5, { competition: efl.competition }))!.probability;
+  assert.ok(o15Mix < o15Thin, 'Mixture should trim overstated Over 1.5 probability');
+  assert.ok(u45Mix < u45Thin, 'Mixture should trim overstated Under 4.5 probability');
 
   const h = goalsModel(ask('1x2', '1'))!.probability;
   const a = goalsModel(ask('1x2', '2'))!.probability;
   assert.ok(Math.abs(h + def.probability + a - 1) < 1e-6);
 });
 
-test('halvesModel scales 1H from expectedGoals x league share and blends O0.5 75/25', () => {
+test('halvesModel scales 1H from expectedGoals x league share with mixture overdispersion', () => {
   const xg = expectedGoals(sample)!;
   const share = sample.leagueAvg.fhGoals / sample.leagueAvg.goals;
   const mean = (xg.lh + xg.la) * share;
+  const sp = 0.16;
+  const mixO05 = 0.25 * poissonOver(mean * (1 - sp), 0.5) + 0.5 * poissonOver(mean, 0.5) + 0.25 * poissonOver(mean * (1 + sp), 0.5);
   const noGoalRate = (sample.home!.htZeroZeroRate + sample.away!.htZeroZeroRate) / 2;
-  const expectedO05 = 0.75 * poissonOver(mean, 0.5) + 0.25 * (1 - noGoalRate);
+  const expectedO05 = 0.75 * mixO05 + 0.25 * (1 - noGoalRate);
 
   const got = halvesModel(ask('fh_goals_ou', 'over', 0.5));
   assert.ok(got);
   assert.ok(Math.abs(got.probability - expectedO05) < 1e-6);
 
-  // 2H keeps its original team-half formula (does NOT scale from full-match xg)
+  // 2H keeps its original team-half formula with gentle mixture overdispersion
   const shLamH = (sample.home!.gf - sample.home!.fhGf + (sample.away!.ga - sample.away!.fhGa)) / 2;
   const shLamA = (sample.away!.gf - sample.away!.fhGf + (sample.home!.ga - sample.home!.fhGa)) / 2;
   const shLeague = sample.leagueAvg.goals - sample.leagueAvg.fhGoals;
   const shMean = 0.75 * (shLamH + shLamA) + 0.25 * shLeague;
+  const expectedSh = 0.25 * poissonOver(shMean * (1 - sp), 1.5) + 0.5 * poissonOver(shMean, 1.5) + 0.25 * poissonOver(shMean * (1 + sp), 1.5);
   const shGot = halvesModel(ask('sh_goals_ou', 'over', 1.5));
   assert.ok(shGot);
-  assert.ok(Math.abs(shGot.probability - poissonOver(shMean, 1.5)) < 1e-6);
+  assert.ok(Math.abs(shGot.probability - expectedSh) < 1e-6);
+});
+
+test('sanitizeCauseForOutcome prevents win-only causes on losses and loss-only causes on wins', () => {
+  assert.equal(sanitizeCauseForOutcome('tactical_edge', 'lost'), 'model_blindspot');
+  assert.equal(sanitizeCauseForOutcome('repeatable_edge', 'lost'), 'model_blindspot');
+  assert.equal(sanitizeCauseForOutcome('model_blindspot', 'won'), 'repeatable_edge');
+  assert.equal(sanitizeCauseForOutcome('red_card', 'lost'), 'red_card');
+  assert.equal(sanitizeCauseForOutcome('red_card', 'won'), 'red_card');
+  assert.equal(sanitizeCauseForOutcome('tactical_edge', 'won'), 'tactical_edge');
 });
 
 test('extraModel half double chance responds to league actual 1H share', () => {

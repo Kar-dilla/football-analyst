@@ -6,7 +6,7 @@ import { loadIntlTeamStats, loadIntlLeagueAvg } from '@/lib/sources/intl';
 import { getFixtures, getTable } from '@/lib/sources/fd';
 import { getLineupsAndInjuries, getRecentEvents } from '@/lib/sources/apifootball';
 import { tavilySearch } from '@/lib/sources/tavily';
-import { searchMatchContextWithGemini } from '@/lib/gemini';
+import { hasGeminiKey, searchMatchContextWithGemini } from '@/lib/gemini';
 import type { MatchSearchContext } from '@/lib/gemini';
 import { goalsModel } from '@/lib/models/goals';
 import { halvesModel } from '@/lib/models/halves';
@@ -93,7 +93,7 @@ async function fetchMatch(query: ParsedQuery, competition: Competition, skipNews
 
   const needLineups = !lu || (lu.injuries.length === 0 && lu.expectedLineup.length === 0);
   let geminiCtx: MatchSearchContext | null = null;
-  if (!skipNews && !noSharedUpcoming && process.env.GEMINI_API_KEY && (news.length === 0 || (wantRef && !refName) || needLineups)) {
+  if (!skipNews && !noSharedUpcoming && hasGeminiKey() && (news.length === 0 || (wantRef && !refName) || needLineups)) {
     geminiCtx = await searchMatchContextWithGemini(home.name, away.name, competition.name, {
       needNews: news.length === 0,
       needReferee: wantRef && !refName,
