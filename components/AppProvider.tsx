@@ -440,6 +440,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             probability: item.probability,
             result: item.outcome,
             source: 'ticket' as const,
+            ...(item.origin ? { origin: item.origin } : {}),
             label: item.label,
             ...(item.settledAt ? { settledAt: item.settledAt } : {}),
           },

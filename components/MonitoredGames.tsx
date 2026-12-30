@@ -221,6 +221,7 @@ export default function MonitoredGames() {
           matchKey: matchKeyOf(x.g.home, x.g.away),
           matchLabel: `${x.g.home} vs ${x.g.away}`,
           label: x.g.label,
+          origin: x.g.isLive ? 'live' : 'prematch',
           settledAt: rec.settledAt ?? new Date().toISOString(),
         });
       }
@@ -248,6 +249,7 @@ export default function MonitoredGames() {
           matchKey: matchKeyOf(s.g.home, s.g.away),
           matchLabel: `${s.g.home} vs ${s.g.away}`,
           label: s.g.label,
+          origin: s.g.isLive ? 'live' : 'prematch',
           settledAt: rec.settledAt ?? new Date().toISOString(),
         });
       }

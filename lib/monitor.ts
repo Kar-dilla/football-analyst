@@ -39,7 +39,30 @@ export interface MonitoredGame {
   ticketTitle?: string;
   ticketOdds?: number;
   ticketProb?: number;
+  isLive?: boolean;
   addedAt: number;
+}
+
+export function isLiveDailyLeg(leg: DailyLeg): boolean {
+  return typeof leg.minute === 'number' || typeof leg.liveTempo === 'number' || leg.liveQuality !== undefined;
+}
+
+function liveMetaOf(g: MonitoredGame, label: string): NonNullable<PickRecord['live']> {
+  const p = Math.min(0.99, Math.max(0.01, g.probability));
+  const fairOdds = typeof g.fairOdds === 'number' && Number.isFinite(g.fairOdds) && g.fairOdds >= 1.01
+    ? g.fairOdds
+    : Math.round((1 / p) * 100) / 100;
+  return {
+    minute: 0,
+    homeGoals: 0,
+    awayGoals: 0,
+    homeReds: 0,
+    awayReds: 0,
+    label: label.slice(0, 120),
+    group: g.market || 'live',
+    fairOdds,
+    modelVersion: 'live-v3',
+  };
 }
 
 function fnv1a(input: string): string {
@@ -136,6 +159,8 @@ export function pickFromMonitoredTicket(
   const cleanTitle = (title.trim() || 'Ticket').slice(0, 80);
   const firstComp = legs[0].competitionId;
 
+  const liveLeg = legs.find((l) => l.isLive === true);
+
   return {
     id: ticketLogIdOf(ticketId),
     threshold: 0.5,
@@ -144,6 +169,7 @@ export function pickFromMonitoredTicket(
     fairOdds,
     result,
     settledAt: now,
+    ...(liveLeg ? { live: liveMetaOf(liveLeg, cleanTitle) } : {}),
     analysis: {
       query: {
         home: cleanTitle,
@@ -222,6 +248,7 @@ export function pickFromMonitored(
     ...(bookOdds !== undefined ? { odds: bookOdds } : {}),
     result,
     settledAt: now,
+    ...(g.isLive === true ? { live: liveMetaOf(g, g.label) } : {}),
     analysis: {
       query: {
         home: g.home,
@@ -268,6 +295,7 @@ export function monitoredFromDailyLeg(leg: DailyLeg): MonitoredGame {
     ...(leg.market ? { market: leg.market } : {}),
     ...(leg.side ? { side: leg.side } : {}),
     ...(typeof leg.line === 'number' && Number.isFinite(leg.line) ? { line: leg.line } : {}),
+    ...(isLiveDailyLeg(leg) ? { isLive: true } : {}),
     addedAt: Date.now(),
   };
 }

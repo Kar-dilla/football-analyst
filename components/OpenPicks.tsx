@@ -5,11 +5,13 @@ import type { Pick } from '@/lib/types';
 import { useApp } from '@/components/AppProvider';
 import { getCompetition } from '@/lib/registry';
 import { betLabel } from '@/lib/label';
+import { matchKeyOf } from '@/lib/lossGuard';
 import { stakeOf } from '@/lib/stats';
 import Shortlist from '@/components/Shortlist';
 import { Accordion, EmptyState, Field } from '@/components/ui';
 
 type Result = 'won' | 'lost' | 'void';
+type AppPublishFn = ReturnType<typeof useApp>['publishOutcomeToShared'];
 const RESULTS: [Result, string, string | undefined][] = [['won', 'Won', 'var(--ok)'], ['lost', 'Lost', 'var(--bad)'], ['void', 'Void', undefined]];
 const SPLIT = { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 } as const;
 const GRID_INPUTS = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(92px, 1fr))', gap: 10 } as const;
@@ -25,10 +27,11 @@ function age(iso: string): string {
   return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 
-function OpenPickCard({ pick, onPatch, onDelete, notify }: {
+function OpenPickCard({ pick, onPatch, onDelete, onPublish, notify }: {
   pick: Pick;
   onPatch: (id: string, patch: Partial<Pick>) => void;
   onDelete: (id: string) => void;
+  onPublish: AppPublishFn;
   notify: (msg: string, undo?: () => void) => void;
 }) {
   const a = pick.analysis;
@@ -74,6 +77,21 @@ function OpenPickCard({ pick, onPatch, onDelete, notify }: {
       ...(s !== undefined ? { stake: s } : {}),
     };
     onPatch(pick.id, patch);
+    if ((result === 'won' || result === 'lost') && a.query.market && a.query.side && a.query.home && a.query.away && (a.base.method !== 'monitor-ticket')) {
+      void onPublish({
+        outcome: result,
+        competitionId: a.query.competitionId || 'unknown',
+        market: a.query.market,
+        side: a.query.side,
+        ...(typeof a.query.line === 'number' && Number.isFinite(a.query.line) ? { line: a.query.line } : {}),
+        probability: a.probability,
+        matchKey: matchKeyOf(a.query.home, a.query.away),
+        matchLabel: `${a.query.home} vs ${a.query.away}`,
+        label: betLabel(a.query),
+        origin: pick.live ? 'live' : 'prematch',
+        settledAt: patch.settledAt,
+      });
+    }
     notify('Marked ' + result, () => {
       onPatch(pick.id, { result: undefined, settledAt: undefined });
     });
@@ -140,7 +158,7 @@ function OpenPickCard({ pick, onPatch, onDelete, notify }: {
 }
 
 export default function OpenPicks({ picks }: { picks: Pick[]; onChange?: () => void }) {
-  const { notify, patchPickRecord, deletePickRecord } = useApp();
+  const { notify, patchPickRecord, deletePickRecord, publishOutcomeToShared } = useApp();
   const open = picks
     .filter((p) => p.result === undefined)
     .sort((a, b) => b.analysis.createdAt.localeCompare(a.analysis.createdAt));
@@ -155,6 +173,7 @@ export default function OpenPicks({ picks }: { picks: Pick[]; onChange?: () => v
           pick={p}
           onPatch={patchPickRecord}
           onDelete={deletePickRecord}
+          onPublish={publishOutcomeToShared}
           notify={notify}
         />
       ))}

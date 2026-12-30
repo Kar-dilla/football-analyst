@@ -286,6 +286,7 @@ function LivePageInner() {
       ...(p.market ? { market: p.market } : {}),
       ...(p.side ? { side: p.side } : {}),
       ...(typeof p.line === 'number' ? { line: p.line } : {}),
+      isLive: true,
       addedAt: Date.now(),
     };
     const r = addMonitored(game);

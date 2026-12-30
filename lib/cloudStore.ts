@@ -422,6 +422,7 @@ export async function loadCloudMonitored(uid: string): Promise<MonitoredGame[]> 
         ...(typeof data.ticketTitle === 'string' && data.ticketTitle ? { ticketTitle: data.ticketTitle } : {}),
         ...(typeof data.ticketOdds === 'number' ? { ticketOdds: data.ticketOdds } : {}),
         ...(typeof data.ticketProb === 'number' ? { ticketProb: data.ticketProb } : {}),
+        ...(data.isLive === true ? { isLive: true } : {}),
         addedAt: typeof data.addedAt === 'number' ? data.addedAt : Date.now(),
       });
     }
@@ -469,6 +470,7 @@ export async function saveCloudMonitored(uid: string, g: MonitoredGame): Promise
   if (ticketOdds !== undefined) payload.ticketOdds = ticketOdds;
   const ticketProb = clampNum(g.ticketProb, 0, 1);
   if (ticketProb !== undefined) payload.ticketProb = ticketProb;
+  if (g.isLive === true) payload.isLive = true;
 
   try {
     await setDoc(doc(db, 'users', uid, 'monitored', gameId), payload);
@@ -581,6 +583,7 @@ export async function listSharedResults(maxItems = 400): Promise<SharedResultRec
         probability: prob,
         result: x.outcome,
         source: 'ticket',
+        ...(x.origin === 'live' || x.origin === 'prematch' ? { origin: x.origin } : {}),
         label: String(x.label ?? ''),
         ...(typeof x.settledAt === 'string' && x.settledAt ? { settledAt: x.settledAt } : {}),
       });
@@ -603,6 +606,7 @@ export async function publishSharedResult(
     matchKey: string;
     matchLabel: string;
     label: string;
+    origin?: 'prematch' | 'live';
     settledAt?: string;
   },
 ): Promise<boolean> {
@@ -624,6 +628,7 @@ export async function publishSharedResult(
   };
   const line = clampNum(item.line, -50, 50);
   if (line !== undefined) payload.line = line;
+  if (item.origin === 'live' || item.origin === 'prematch') payload.origin = item.origin;
   if (item.settledAt) payload.settledAt = String(item.settledAt).slice(0, 40);
   try {
     await setDoc(doc(db, 'sharedResults', resultId), payload);

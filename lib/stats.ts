@@ -240,3 +240,47 @@ export function computeStats(picks: Pick[]): Stats {
     },
   };
 }
+
+export interface OriginStats {
+  n: number;
+  won: number;
+  lost: number;
+  rate: number;
+  avgPredicted: number | null;
+  brier: number | null;
+}
+
+const calcOrigin = (
+  items: Array<{ probability: number; result: 'won' | 'lost' }>,
+): OriginStats => {
+  const n = items.length;
+  if (n === 0) return { n: 0, won: 0, lost: 0, rate: 0, avgPredicted: null, brier: null };
+  const won = items.filter((x) => x.result === 'won').length;
+  const lost = n - won;
+  return {
+    n,
+    won,
+    lost,
+    rate: won / n,
+    avgPredicted: mean(items.map((x) => x.probability)),
+    brier: mean(items.map((x) => (x.probability - (x.result === 'won' ? 1 : 0)) ** 2)),
+  };
+};
+
+export function summarizeSharedOrigin(
+  items: Array<{ probability: number; result: 'won' | 'lost'; origin?: 'prematch' | 'live' }>,
+): { prematch: OriginStats; live: OriginStats; untagged: OriginStats } {
+  const prematch: typeof items = [];
+  const live: typeof items = [];
+  const untagged: typeof items = [];
+  for (const it of items) {
+    if (it.origin === 'live') live.push(it);
+    else if (it.origin === 'prematch') prematch.push(it);
+    else untagged.push(it);
+  }
+  return {
+    prematch: calcOrigin(prematch),
+    live: calcOrigin(live),
+    untagged: calcOrigin(untagged),
+  };
+}

@@ -28,6 +28,7 @@ export interface SettledLegFact {
   probability: number;
   result: 'won' | 'lost';
   source: 'single' | 'ticket';
+  origin?: 'prematch' | 'live';
   ticketId?: string;
 }
 

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import type { Pick } from '@/lib/types';
-import { computeStats } from '@/lib/stats';
+import { computeStats, summarizeSharedOrigin } from '@/lib/stats';
 import type { PnlGroup, PnlPoint } from '@/lib/stats';
 import { getCompetition } from '@/lib/registry';
 import { useApp } from '@/components/AppProvider';
@@ -184,6 +184,7 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
   const pooledExtrasCount = dedupedExtraFacts?.length ?? 0;
   const activeMonCount = useMemo(() => activeMonitoredMatchKeys(monitored).size, [monitored]);
   const s = computeStats(picks);
+  const sharedOrigin = useMemo(() => summarizeSharedOrigin(sharedResults), [sharedResults]);
   const r = s.roi;
   const kinds: [string, Rate][] = [['Pre-match', s.byKind.prematch], ['Live', s.byKind.live]];
   const streakLabel = s.streak.type ? `${s.streak.type}${s.streak.count}` : '-';
@@ -582,17 +583,41 @@ export default function StatsView({ picks }: { picks: Pick[] }) {
       <Accordion title="By data tier"><Rates rows={s.hitRateByTier} name={(k) => 'Tier ' + k} /></Accordion>
       <Accordion title="With and without extra info"><Rates rows={{ 'With extra info': s.gapFill.with, 'Without extra info': s.gapFill.without }} /></Accordion>
       <Accordion title="Pre-match vs live">
-        <div style={{ overflowX: 'auto' }}>
-          <table className="table">
-            <thead><tr><th>Type</th><th>Settled</th><th>Hit rate</th></tr></thead>
-            <tbody>
-              {kinds.map(([k, v]) => (
-                <tr key={k}><td>{k}</td><td className="num">{v.n}</td><td className="num">{v.n ? pct(v.rate) : '-'}</td></tr>
-              ))}
-            </tbody>
-          </table>
+        <div className="stack" style={{ gap: 10 }}>
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead><tr><th>Your picks</th><th>Settled</th><th>Hit rate</th></tr></thead>
+              <tbody>
+                {kinds.map(([k, v]) => (
+                  <tr key={k}><td>{k}</td><td className="num">{v.n}</td><td className="num">{v.n ? pct(v.rate) : '-'}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {sharedResults.length > 0 && (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="table">
+                <thead><tr><th>Shared results</th><th>W-L</th><th>Hit</th><th>Pred</th><th>Brier</th></tr></thead>
+                <tbody>
+                  {([
+                    ['Pre-match', sharedOrigin.prematch],
+                    ['Live', sharedOrigin.live],
+                    ['Untagged (older)', sharedOrigin.untagged],
+                  ] as const).map(([label, st]) => (
+                    <tr key={label} style={st.n === 0 ? { color: 'var(--muted)' } : undefined}>
+                      <td>{label}</td>
+                      <td className="num">{st.n ? `${st.won}-${st.lost}` : '-'}</td>
+                      <td className="num">{st.n ? pct(st.rate) : '-'}</td>
+                      <td className="num">{opt(st.avgPredicted)}</td>
+                      <td className="num">{b3(st.brier)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
-          </Accordion>
+      </Accordion>
         </>
       )}
     </div>

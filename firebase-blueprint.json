@@ -265,6 +265,10 @@
           "type": "number",
           "description": "Optional combined win probability for the full ticket (0..1)."
         },
+        "isLive": {
+          "type": "boolean",
+          "description": "True when the monitored pick or ticket was priced in-play."
+        },
         "addedAt": {
           "type": "number",
           "description": "Client epoch ms when added to monitor."
@@ -331,6 +335,7 @@
         "matchKey": { "type": "string", "minLength": 1, "maxLength": 210 },
         "matchLabel": { "type": "string", "minLength": 1, "maxLength": 210 },
         "label": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "origin": { "type": "string", "enum": ["prematch", "live"], "description": "Whether the settled leg was priced pre-match or in-play." },
         "settledAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
